@@ -157,4 +157,3 @@ async def test_internal_health_requires_valid_hmac(api_client: httpx.AsyncClient
     )
     assert accepted.status_code == 200
     assert accepted.json()["status"] == "ok"
-
