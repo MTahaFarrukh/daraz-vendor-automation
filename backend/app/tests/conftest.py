@@ -39,6 +39,7 @@ from app.models import (  # noqa: E402,F401
     AppUser,
     AuditLog,
     DarazChannel,
+    DarazOAuthState,
     DarazOrder,
     DarazOrderItem,
     DarazSyncRun,
@@ -72,8 +73,8 @@ async def _reset(engine: AsyncEngine) -> None:
     async with engine.begin() as connection:
         await connection.execute(
             text(
-                "TRUNCATE TABLE order_status_history, daraz_order_items, daraz_orders, "
-                "daraz_sync_runs, daraz_channels, job_runs, audit_logs, "
+                "TRUNCATE TABLE daraz_oauth_states, order_status_history, daraz_order_items, "
+                "daraz_orders, daraz_sync_runs, daraz_channels, job_runs, audit_logs, "
                 "inventory_stock_levels, inventory_aliases, "
                 "inventory_items, inventory_sync_runs RESTART IDENTITY CASCADE"
             )

@@ -134,6 +134,8 @@ export type DarazChannelHealth = {
   region: string;
   base_url: string;
   shop_id: string | null;
+  seller_id: string | null;
+  has_refresh_token: boolean;
   status: string;
   active: boolean;
   token_expires_at: string | null;
@@ -147,6 +149,7 @@ export type DarazChannelHealth = {
 export type DarazIntegrationHealth = {
   mode: string;
   base_url: string;
+  redirect_uri: string;
   app_key_configured: boolean;
   app_secret_configured: boolean;
   access_token_configured: boolean;
@@ -154,6 +157,13 @@ export type DarazIntegrationHealth = {
   fixture_directory_configured: boolean;
   ready: boolean;
   channels: DarazChannelHealth[];
+};
+
+export type DarazOAuthStart = {
+  authorize_url: string;
+  redirect_uri: string;
+  channel_code: string;
+  expires_at: string;
 };
 
 export type IntegrationHealth = {

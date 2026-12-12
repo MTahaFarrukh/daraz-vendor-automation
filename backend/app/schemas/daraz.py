@@ -116,6 +116,8 @@ class DarazChannelHealthOut(BaseModel):
     region: str
     base_url: str
     shop_id: str | None
+    seller_id: str | None = None
+    has_refresh_token: bool = False
     status: str
     active: bool
     token_expires_at: datetime | None
@@ -129,6 +131,7 @@ class DarazChannelHealthOut(BaseModel):
 class DarazIntegrationHealthOut(BaseModel):
     mode: str
     base_url: str
+    redirect_uri: str
     app_key_configured: bool
     app_secret_configured: bool
     access_token_configured: bool
@@ -136,3 +139,16 @@ class DarazIntegrationHealthOut(BaseModel):
     fixture_directory_configured: bool
     ready: bool
     channels: list[DarazChannelHealthOut]
+
+
+class DarazOAuthStartOut(BaseModel):
+    authorize_url: str
+    redirect_uri: str
+    channel_code: str
+    expires_at: datetime
+
+
+class DarazOAuthCallbackOut(BaseModel):
+    status: str
+    message: str
+    channel: DarazChannelHealthOut

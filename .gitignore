@@ -5,6 +5,7 @@
 secrets/
 credentials/
 google-service-account.json
+backend/google-service-account.json
 *service-account*.json
 *.pem
 *.key

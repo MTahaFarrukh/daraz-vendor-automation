@@ -122,6 +122,15 @@ class DynamicFakeDarazClient:
     async def get_seller(self, *, access_token: str) -> dict[str, Any]:
         return {"code": "0", "data": {"seller_id": "1", "name": "Fake Store"}}
 
+    async def create_token_from_code(self, *, code: str) -> dict[str, Any]:
+        return {
+            "code": "0",
+            "access_token": f"access-{code[:8]}",
+            "refresh_token": f"refresh-{code[:8]}",
+            "expires_in": 86400,
+            "refresh_expires_in": 864000,
+        }
+
     async def refresh_token(self, *, refresh_token: str) -> dict[str, Any]:
         self.refresh_calls += 1
         return {

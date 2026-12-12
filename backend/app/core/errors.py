@@ -60,3 +60,12 @@ class DarazApiError(ApplicationError):
 class DarazTokenError(ApplicationError):
     code = "daraz_token_error"
     status_code = 401
+
+
+class DarazOAuthError(ApplicationError):
+    code = "daraz_oauth_error"
+    status_code = 400
+
+    def __init__(self, message: str, *, reason_code: str = "oauth_failed") -> None:
+        super().__init__(message)
+        self.reason_code = reason_code

@@ -233,3 +233,20 @@ class DarazSyncRun(UUIDPrimaryKeyMixin, Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     channel: Mapped["DarazChannel"] = relationship(back_populates="sync_runs")
+
+
+class DarazOAuthState(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "daraz_oauth_states"
+    __table_args__ = (Index("ix_daraz_oauth_states_user_expires", "user_id", "expires_at"),)
+
+    state_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    user_id: Mapped[UUID] = mapped_column(
+        UuidType, ForeignKey("app_users.id", ondelete="CASCADE"), nullable=False
+    )
+    channel_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    redirect_uri: Mapped[str] = mapped_column(String(500), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

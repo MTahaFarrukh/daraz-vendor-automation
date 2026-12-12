@@ -177,22 +177,20 @@ async def refresh_channel_token(
             new_access = str(response.get("access_token") or "").strip()
             new_refresh = str(response.get("refresh_token") or "").strip()
             if not new_access:
-                channel.status = DarazChannelStatus.TOKEN_EXPIRED
-                await session.commit()
                 raise DarazTokenError("Daraz token refresh response omitted access_token")
 
             now = datetime.now(UTC)
-            expires_in = _parse_positive_int(response.get("expires_in"))
-            refresh_expires_in = _parse_positive_int(response.get("refresh_expires_in"))
+            expires_in = parse_positive_int(response.get("expires_in"))
+            refresh_expires_in = parse_positive_int(response.get("refresh_expires_in"))
 
             channel.access_token_enc = encrypt_token(new_access, settings)
             if new_refresh:
                 channel.refresh_token_enc = encrypt_token(new_refresh, settings)
+                if refresh_expires_in is not None:
+                    channel.refresh_expires_at = now + timedelta(seconds=refresh_expires_in)
             channel.token_key_version = 1
             if expires_in is not None:
                 channel.token_expires_at = now + timedelta(seconds=expires_in)
-            if refresh_expires_in is not None:
-                channel.refresh_expires_at = now + timedelta(seconds=refresh_expires_in)
             channel.status = DarazChannelStatus.ACTIVE
 
             record_audit(
@@ -212,7 +210,7 @@ async def refresh_channel_token(
             return channel
 
 
-def _parse_positive_int(value: object) -> int | None:
+def parse_positive_int(value: object) -> int | None:
     if value is None or value == "":
         return None
     try:

@@ -55,6 +55,8 @@ class DarazClientAdapter(Protocol):
 
     async def get_seller(self, *, access_token: str) -> dict[str, Any]: ...
 
+    async def create_token_from_code(self, *, code: str) -> dict[str, Any]: ...
+
     async def refresh_token(self, *, refresh_token: str) -> dict[str, Any]: ...
 
 
@@ -272,6 +274,13 @@ class HttpDarazClient:
     async def get_seller(self, *, access_token: str) -> dict[str, Any]:
         return await self._request("/seller/get", access_token=access_token)
 
+    async def create_token_from_code(self, *, code: str) -> dict[str, Any]:
+        return await self._request(
+            "/auth/token/create",
+            business_params={"code": code},
+            require_token=False,
+        )
+
     async def refresh_token(self, *, refresh_token: str) -> dict[str, Any]:
         return await self._request(
             "/auth/token/refresh",
@@ -401,6 +410,17 @@ class FixtureDarazClient:
         return {
             "code": "0",
             "data": {"seller_id": "fixture-seller-1", "name": "Fixture Store", "short_code": "FIX"},
+        }
+
+    async def create_token_from_code(self, *, code: str) -> dict[str, Any]:
+        return {
+            "code": "0",
+            "access_token": f"oauth-access-{code[:8]}",
+            "refresh_token": f"oauth-refresh-{code[:8]}",
+            "expires_in": 604800,
+            "refresh_expires_in": 2592000,
+            "account_platform": "seller_center",
+            "country_user_info": [{"country": "pk", "seller_id": "fixture-seller-1"}],
         }
 
     async def refresh_token(self, *, refresh_token: str) -> dict[str, Any]:

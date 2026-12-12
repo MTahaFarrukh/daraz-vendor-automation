@@ -8,6 +8,7 @@ import { SyncButton } from "@/components/sync-button";
 import { WarningsList } from "@/components/warnings-list";
 import { ApiError, apiFetch, formatDateTime } from "@/lib/api";
 import type {
+  DarazOAuthStart,
   DarazSyncRun,
   IntegrationHealth,
   SyncRun,
@@ -36,6 +37,47 @@ export default function IntegrationPage() {
   const [warnings, setWarnings] = useState<WarningGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [oauthStarting, setOauthStarting] = useState(false);
+  const [oauthBanner, setOauthBanner] = useState<{
+    kind: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const status = params.get("daraz_oauth");
+    if (status === "connected") {
+      setOauthBanner({
+        kind: "success",
+        text: "Daraz seller authorized. Encrypted access and refresh tokens saved.",
+      });
+    } else if (status === "error") {
+      const reason = params.get("reason") ?? "oauth_failed";
+      setOauthBanner({
+        kind: "error",
+        text: `Daraz authorization did not complete (${reason}).`,
+      });
+    }
+  }, []);
+
+  async function startDarazOAuth() {
+    setOauthStarting(true);
+    setError(null);
+    try {
+      const started = await apiFetch<DarazOAuthStart>(
+        "/integrations/daraz/oauth/start",
+        { method: "POST" },
+      );
+      window.location.assign(started.authorize_url);
+    } catch (caught) {
+      setError(
+        caught instanceof ApiError
+          ? caught.message
+          : "Daraz OAuth could not be started.",
+      );
+      setOauthStarting(false);
+    }
+  }
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -86,6 +128,18 @@ export default function IntegrationPage() {
         </div>
         <SyncButton onComplete={load} label="Run sync now" />
       </div>
+
+      {oauthBanner ? (
+        <div
+          className={`rounded-xl border px-4 py-3 text-sm ${
+            oauthBanner.kind === "success"
+              ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-200"
+              : "border-rose-400/30 bg-rose-400/10 text-rose-200"
+          }`}
+        >
+          {oauthBanner.text}
+        </div>
+      ) : null}
 
       {error ? (
         <div className="rounded-xl border border-rose-400/30 bg-rose-400/10 px-4 py-3 text-sm text-rose-200">
@@ -248,7 +302,25 @@ export default function IntegrationPage() {
               {health?.daraz?.base_url ?? "—"}
             </p>
           </div>
-          <DarazSyncControls onComplete={load} />
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="button-ghost"
+              onClick={() => void startDarazOAuth()}
+              disabled={oauthStarting}
+            >
+              {oauthStarting ? "Redirecting to Daraz..." : "Connect Daraz seller (OAuth)"}
+            </button>
+            <DarazSyncControls onComplete={load} />
+          </div>
+        </div>
+        <div className="mt-3 rounded-lg border border-line/60 bg-ink/40 px-3 py-2">
+          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">
+            OAuth callback URL
+          </p>
+          <p className="mt-1 break-all font-mono text-xs text-slate-300">
+            {health?.daraz?.redirect_uri ?? "Loading..."}
+          </p>
         </div>
         <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
           <ConfigCheck

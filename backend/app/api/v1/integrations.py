@@ -1,19 +1,23 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import require_admin
 from app.core.config import Settings, get_settings
-from app.db.session import get_session
+from app.core.errors import DarazOAuthError
+from app.db.session import get_session, get_session_factory
 from app.models.daraz import DarazChannel, DarazSyncRun
 from app.models.inventory import InventorySource, InventorySyncRun
 from app.models.operations import AppUser
 from app.schemas.daraz import (
     DarazChannelHealthOut,
     DarazIntegrationHealthOut,
+    DarazOAuthCallbackOut,
+    DarazOAuthStartOut,
     DarazSyncRunOut,
 )
 from app.schemas.inventory import (
@@ -21,10 +25,47 @@ from app.schemas.inventory import (
     SourceHealthOut,
     SyncRunOut,
 )
-from app.services.daraz.factory import daraz_configuration_health
+from app.services.daraz.factory import build_daraz_client, daraz_configuration_health
+from app.services.daraz.oauth import (
+    complete_daraz_oauth_callback,
+    resolved_daraz_redirect_uri,
+    start_daraz_oauth,
+)
 from app.services.sheets.factory import sheets_configuration_health
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
+
+
+def _client_ip(request: Request) -> str:
+    if request.client is None:
+        return "unknown"
+    return request.client.host
+
+
+def _channel_health_out(
+    channel: DarazChannel,
+    daraz_run: DarazSyncRun | None,
+) -> DarazChannelHealthOut:
+    return DarazChannelHealthOut(
+        id=channel.id,
+        code=channel.code,
+        name=channel.name,
+        region=channel.region,
+        base_url=channel.base_url,
+        shop_id=channel.shop_id,
+        seller_id=channel.seller_id,
+        has_refresh_token=channel.refresh_token_enc is not None,
+        status=channel.status.value,
+        active=channel.active,
+        token_expires_at=channel.token_expires_at,
+        poll_watermark_at=channel.poll_watermark_at,
+        last_reconciled_at=channel.last_reconciled_at,
+        last_sync_run_id=daraz_run.id if daraz_run is not None else None,
+        last_sync_status=daraz_run.status.value if daraz_run is not None else None,
+        last_sync_at=(
+            (daraz_run.finished_at or daraz_run.started_at) if daraz_run is not None else None
+        ),
+    )
 
 
 @router.get("/health", response_model=IntegrationHealthOut)
@@ -63,28 +104,7 @@ async def integration_health(
             .order_by(DarazSyncRun.started_at.desc())
             .limit(1)
         )
-        channel_health.append(
-            DarazChannelHealthOut(
-                id=channel.id,
-                code=channel.code,
-                name=channel.name,
-                region=channel.region,
-                base_url=channel.base_url,
-                shop_id=channel.shop_id,
-                status=channel.status.value,
-                active=channel.active,
-                token_expires_at=channel.token_expires_at,
-                poll_watermark_at=channel.poll_watermark_at,
-                last_reconciled_at=channel.last_reconciled_at,
-                last_sync_run_id=daraz_run.id if daraz_run is not None else None,
-                last_sync_status=daraz_run.status.value if daraz_run is not None else None,
-                last_sync_at=(
-                    (daraz_run.finished_at or daraz_run.started_at)
-                    if daraz_run is not None
-                    else None
-                ),
-            )
-        )
+        channel_health.append(_channel_health_out(channel, daraz_run))
 
     return IntegrationHealthOut(
         sheets_mode=config_health.mode,
@@ -98,6 +118,7 @@ async def integration_health(
         daraz=DarazIntegrationHealthOut(
             mode=daraz_config.mode,
             base_url=daraz_config.base_url,
+            redirect_uri=resolved_daraz_redirect_uri(settings),
             app_key_configured=daraz_config.app_key_configured,
             app_secret_configured=daraz_config.app_secret_configured,
             access_token_configured=daraz_config.access_token_configured,
@@ -106,6 +127,72 @@ async def integration_health(
             ready=daraz_config.ready,
             channels=channel_health,
         ),
+    )
+
+
+@router.post("/daraz/oauth/start", response_model=DarazOAuthStartOut)
+async def daraz_oauth_start(
+    request: Request,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    user: Annotated[AppUser, Depends(require_admin)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> DarazOAuthStartOut:
+    result = await start_daraz_oauth(
+        session,
+        settings,
+        user=user,
+        ip_address=_client_ip(request),
+    )
+    return DarazOAuthStartOut(
+        authorize_url=result.authorize_url,
+        redirect_uri=result.redirect_uri,
+        channel_code=result.channel_code,
+        expires_at=result.expires_at,
+    )
+
+
+@router.get(
+    "/daraz/oauth/callback",
+    response_model=DarazOAuthCallbackOut,
+)
+async def daraz_oauth_callback(
+    request: Request,
+    user: Annotated[AppUser, Depends(require_admin)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    code: str | None = Query(default=None),
+    state: str | None = Query(default=None),
+) -> DarazOAuthCallbackOut | RedirectResponse:
+    accept = request.headers.get("accept", "")
+    wants_json = "application/json" in accept and "text/html" not in accept
+    ui_base = settings.app_base_url.rstrip("/")
+
+    try:
+        channel = await complete_daraz_oauth_callback(
+            get_session_factory(),
+            build_daraz_client(settings),
+            settings,
+            user=user,
+            code=code,
+            state=state,
+            ip_address=_client_ip(request),
+        )
+    except DarazOAuthError as exc:
+        if wants_json:
+            raise
+        return RedirectResponse(
+            url=f"{ui_base}/integration?daraz_oauth=error&reason={exc.reason_code}",
+            status_code=302,
+        )
+
+    if wants_json:
+        return DarazOAuthCallbackOut(
+            status="authorized",
+            message="Daraz seller authorized. Encrypted tokens saved.",
+            channel=_channel_health_out(channel, None),
+        )
+    return RedirectResponse(
+        url=f"{ui_base}/integration?daraz_oauth=connected",
+        status_code=302,
     )
 
 

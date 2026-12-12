@@ -1,5 +1,6 @@
 from app.models.daraz import (
     DarazChannel,
+    DarazOAuthState,
     DarazOrder,
     DarazOrderItem,
     DarazSyncRun,
@@ -35,6 +36,7 @@ __all__ = [
     "ColorExtractionStatus",
     "DarazChannel",
     "DarazChannelStatus",
+    "DarazOAuthState",
     "DarazOrder",
     "DarazOrderItem",
     "DarazSyncRun",

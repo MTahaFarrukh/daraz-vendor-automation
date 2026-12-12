@@ -20,6 +20,7 @@ SENSITIVE_KEYS = {
     "app_key",
     "app_secret",
     "authorization",
+    "authorization_code",
     "billing_address",
     "buyer_name",
     "client_secret",
@@ -34,6 +35,7 @@ SENSITIVE_KEYS = {
     "first_name",
     "last_name",
     "mobile",
+    "oauth_code",
     "password",
     "password_hash",
     "phone",
@@ -54,7 +56,7 @@ SENSITIVE_KEYS = {
 }
 BEARER_PATTERN = re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
 QUERY_SECRET_PATTERN = re.compile(
-    r"([?&](?:access_token|refresh_token|app_key|app_secret|sign|token)=)([^&\s]+)",
+    r"([?&](?:access_token|refresh_token|app_key|app_secret|sign|token|code|state)=)([^&\s]+)",
     re.IGNORECASE,
 )
 

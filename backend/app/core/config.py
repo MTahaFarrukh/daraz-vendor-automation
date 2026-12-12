@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     admin_password_bootstrap: SecretStr | None = None
 
     daraz_base_url: str | None = None
+    daraz_oauth_authorize_url: str = "https://api.daraz.pk/oauth/authorize"
+    daraz_redirect_uri: str | None = None
     daraz_app_key: SecretStr | None = None
     daraz_app_secret: SecretStr | None = None
     daraz_access_token: SecretStr | None = None
@@ -88,6 +90,7 @@ class Settings(BaseSettings):
         "admin_password_bootstrap",
         "token_encryption_key_previous",
         "daraz_base_url",
+        "daraz_redirect_uri",
         "daraz_app_key",
         "daraz_app_secret",
         "daraz_access_token",
