@@ -1,0 +1,56 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+secrets/
+credentials/
+google-service-account.json
+*service-account*.json
+*.pem
+*.key
+*.p12
+*.pfx
+
+# WhatsApp sessions and private state
+whatsapp-service/session/
+whatsapp-service/auth/
+whatsapp-service/.baileys/
+whatsapp-session/
+
+# Python
+.venv/
+venv/
+backend/.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+coverage.xml
+
+# Node / frontend
+node_modules/
+frontend/.next/
+frontend/out/
+frontend/coverage/
+whatsapp-service/dist/
+whatsapp-service/coverage/
+*.tsbuildinfo
+npm-debug.log*
+
+# Local database and runtime data
+.pgdata/
+pgdata/
+postgres-data/
+*.sqlite3
+*.db
+
+# Logs and temporary files
+*.log
+tmp/
+.tmp/
+.DS_Store
+Thumbs.db
