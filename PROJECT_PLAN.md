@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Project | Daraz Vendor Automation (internal, single-admin) |
-| Status | Draft v0.2 — revised against confirmed sheet schemas and Color Family rules — awaiting approval |
+| Status | Approved v0.2; Phase 0-1 implemented and locally verified; Phases 2-7 not started |
 | Date | 2026-12-12 |
 | Repository | `D:\Daraz Hisaab & Whatsapp\daraz-vendor-automation` (new, standalone) |
 | Existing application | Daraz Multi-Store application is **not** modified, imported, or reused. New code, new database, new repo. |

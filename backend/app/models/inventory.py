@@ -57,9 +57,7 @@ class InventoryItem(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "inventory_items"
     __table_args__ = (
         UniqueConstraint("source_id", "external_key", name="uq_inventory_items_source_external"),
-        Index(
-            "ix_inventory_items_source_fingerprint", "source_id", "identity_fingerprint"
-        ),
+        Index("ix_inventory_items_source_fingerprint", "source_id", "identity_fingerprint"),
         Index("ix_inventory_items_source_active", "source_id", "active"),
     )
 
@@ -137,9 +135,7 @@ class InventoryItem(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 class InventoryStockLevel(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "inventory_stock_levels"
     __table_args__ = (
-        UniqueConstraint(
-            "inventory_item_id", "column_key", name="uq_inventory_stock_item_column"
-        ),
+        UniqueConstraint("inventory_item_id", "column_key", name="uq_inventory_stock_item_column"),
         CheckConstraint("qty >= 0", name="ck_inventory_stock_qty_non_negative"),
     )
 

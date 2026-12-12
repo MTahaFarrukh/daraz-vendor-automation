@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     token_encryption_key: SecretStr
     api_internal_token: SecretStr = SecretStr("")
     session_ttl_minutes: int = 480
+    session_cookie_name: str = "daraz_admin_session"
     cookie_secure: bool | None = None
     cors_origins: str = ""
 
@@ -66,6 +67,31 @@ class Settings(BaseSettings):
     whatsapp_session_encryption_key: SecretStr | None = None
     whatsapp_enable_connection: bool = False
     whatsapp_dry_run: bool = True
+
+    @field_validator(
+        "admin_username",
+        "admin_password_bootstrap",
+        "daraz_base_url",
+        "daraz_app_key",
+        "daraz_app_secret",
+        "daraz_access_token",
+        "daraz_refresh_token",
+        "daraz_shop_id",
+        "google_service_account_file",
+        "google_sheet_sarlz_spreadsheet_id",
+        "google_sheet_evomtf_spreadsheet_id",
+        "sheets_fixture_dir",
+        "whatsapp_service_url",
+        "whatsapp_group_jid",
+        "whatsapp_session_dir",
+        "whatsapp_session_encryption_key",
+        mode="before",
+    )
+    @classmethod
+    def empty_string_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @field_validator("session_secret", "token_encryption_key")
     @classmethod

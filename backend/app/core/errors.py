@@ -30,3 +30,8 @@ class AuthenticationError(ApplicationError):
 class RateLimitError(ApplicationError):
     code = "rate_limit_error"
     status_code = 429
+
+
+class NotFoundError(ApplicationError):
+    code = "not_found"
+    status_code = 404

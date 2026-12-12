@@ -32,7 +32,7 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://daraz:daraz_local_only@postgres:5432/daraz_vendor}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-daraz}:${POSTGRES_PASSWORD:-daraz_local_only}@postgres:5432/${POSTGRES_DB:-daraz_vendor}
       API_PROXY_TARGET: http://api:8000
     ports:
       - "127.0.0.1:8000:8000"
@@ -63,7 +63,7 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://daraz:daraz_local_only@postgres:5432/daraz_vendor}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-daraz}:${POSTGRES_PASSWORD:-daraz_local_only}@postgres:5432/${POSTGRES_DB:-daraz_vendor}
       WORKER_SCHEDULER_ENABLED: ${WORKER_SCHEDULER_ENABLED:-true}
     depends_on:
       postgres:

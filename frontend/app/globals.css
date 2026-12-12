@@ -1,0 +1,44 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  @apply bg-ink text-slate-100 antialiased;
+  background-image:
+    radial-gradient(circle at 8% 0%, rgba(245, 181, 68, 0.08), transparent 28rem),
+    radial-gradient(circle at 88% 12%, rgba(56, 189, 248, 0.07), transparent 32rem);
+}
+
+@layer components {
+  .card {
+    @apply rounded-2xl border border-line/80 bg-panel/80 shadow-panel backdrop-blur;
+  }
+
+  .field {
+    @apply w-full rounded-xl border border-line bg-ink/70 px-3 py-2 text-sm text-slate-100 outline-none transition placeholder:text-slate-500 focus:border-accent/70 focus:ring-2 focus:ring-accent/20;
+  }
+
+  .button-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-ink transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .button-ghost {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl border border-line bg-transparent px-4 py-2 text-sm font-medium text-slate-200 transition hover:border-slate-500 hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .table-head {
+    @apply border-b border-line px-4 py-3 text-left text-xs font-semibold uppercase tracking-[0.14em] text-slate-500;
+  }
+
+  .table-cell {
+    @apply border-b border-line/60 px-4 py-3 align-top text-sm text-slate-300;
+  }
+
+  .eyebrow {
+    @apply text-xs font-semibold uppercase tracking-[0.22em] text-accent;
+  }
+}
