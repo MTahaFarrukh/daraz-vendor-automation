@@ -12,12 +12,17 @@ from app.models import (  # noqa: F401
     AppSetting,
     AppUser,
     AuditLog,
+    DarazChannel,
+    DarazOrder,
+    DarazOrderItem,
+    DarazSyncRun,
     InventoryAlias,
     InventoryItem,
     InventorySource,
     InventoryStockLevel,
     InventorySyncRun,
     JobRun,
+    OrderStatusHistory,
     Vendor,
 )
 

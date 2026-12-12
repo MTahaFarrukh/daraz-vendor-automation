@@ -18,7 +18,20 @@ const valueTones: Record<string, keyof typeof tones> = {
   ok: "success",
   mismatch: "danger",
   missing: "warning",
+  ambiguous: "danger",
+  present: "success",
   not_applicable: "neutral",
+  pending: "warning",
+  processing: "info",
+  shipped: "info",
+  delivered: "success",
+  cancelled: "neutral",
+  returned: "danger",
+  unknown: "warning",
+  active: "success",
+  token_expired: "danger",
+  disabled: "neutral",
+  error: "danger",
 };
 
 export function StatusBadge({ value }: { value: string }) {

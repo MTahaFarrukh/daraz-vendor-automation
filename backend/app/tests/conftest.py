@@ -18,6 +18,7 @@ TEST_DATABASE_URL = os.environ.get(
     "postgresql+asyncpg://daraz:daraz_local_only@127.0.0.1:55432/daraz_vendor_test",
 )
 FIXTURE_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "sheets"
+DARAZ_FIXTURE_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "daraz"
 
 os.environ.setdefault("DATABASE_URL", TEST_DATABASE_URL)
 os.environ.setdefault("APP_ENV", "test")
@@ -26,23 +27,32 @@ os.environ.setdefault("TOKEN_ENCRYPTION_KEY", "test-token-encryption-key-" + "y"
 os.environ.setdefault("API_INTERNAL_TOKEN", "test-internal-token")
 os.environ.setdefault("SHEETS_DATA_MODE", "fixtures")
 os.environ.setdefault("SHEETS_FIXTURE_DIR", str(FIXTURE_DIR))
+os.environ.setdefault("DARAZ_DATA_MODE", "fixtures")
+os.environ.setdefault("DARAZ_FIXTURE_DIR", str(DARAZ_FIXTURE_DIR))
 os.environ.setdefault("CORS_ORIGINS", "http://localhost:3000")
 os.environ.setdefault("COOKIE_SECURE", "false")
 
-from app.core.config import AppEnvironment, Settings, SheetsDataMode  # noqa: E402
+from app.core.config import AppEnvironment, DarazDataMode, Settings, SheetsDataMode  # noqa: E402
 from app.db.base import Base  # noqa: E402
 from app.models import (  # noqa: E402,F401
     AppSetting,
     AppUser,
     AuditLog,
+    DarazChannel,
+    DarazOrder,
+    DarazOrderItem,
+    DarazSyncRun,
     InventoryAlias,
     InventoryItem,
     InventorySource,
     InventoryStockLevel,
     InventorySyncRun,
     JobRun,
+    OrderStatusHistory,
     Vendor,
 )
+from app.services.daraz.client import FixtureDarazClient  # noqa: E402
+from app.services.daraz.sync import DarazOrderSyncService  # noqa: E402
 from app.services.reference_data import seed_reference_data  # noqa: E402
 from app.services.sheets.fixture import FixtureSheetsReader  # noqa: E402
 from app.services.sheets.sync import InventorySyncService  # noqa: E402
@@ -62,7 +72,9 @@ async def _reset(engine: AsyncEngine) -> None:
     async with engine.begin() as connection:
         await connection.execute(
             text(
-                "TRUNCATE TABLE inventory_stock_levels, inventory_aliases, "
+                "TRUNCATE TABLE order_status_history, daraz_order_items, daraz_orders, "
+                "daraz_sync_runs, daraz_channels, job_runs, audit_logs, "
+                "inventory_stock_levels, inventory_aliases, "
                 "inventory_items, inventory_sync_runs RESTART IDENTITY CASCADE"
             )
         )
@@ -101,6 +113,8 @@ def test_settings() -> Settings:
         token_encryption_key="test-token-encryption-key-" + "y" * 32,
         sheets_data_mode=SheetsDataMode.FIXTURES,
         sheets_fixture_dir=FIXTURE_DIR,
+        daraz_data_mode=DarazDataMode.FIXTURES,
+        daraz_fixture_dir=DARAZ_FIXTURE_DIR,
     )
 
 
@@ -116,3 +130,17 @@ def sync_service(
     test_settings: Settings,
 ) -> InventorySyncService:
     return InventorySyncService(fixture_reader, session_factory, test_settings)
+
+
+@pytest.fixture()
+def daraz_fixture_client() -> FixtureDarazClient:
+    return FixtureDarazClient(DARAZ_FIXTURE_DIR)
+
+
+@pytest.fixture()
+def daraz_sync_service(
+    daraz_fixture_client: FixtureDarazClient,
+    session_factory: async_sessionmaker[AsyncSession],
+    test_settings: Settings,
+) -> DarazOrderSyncService:
+    return DarazOrderSyncService(daraz_fixture_client, session_factory, test_settings)

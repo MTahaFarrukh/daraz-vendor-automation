@@ -5,6 +5,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.daraz import DarazIntegrationHealthOut
+
 
 class StockLevelOut(BaseModel):
     column_key: str
@@ -124,6 +126,7 @@ class IntegrationHealthOut(BaseModel):
     fixture_directory_configured: bool
     ready: bool
     sources: list[SourceHealthOut]
+    daraz: DarazIntegrationHealthOut | None = None
 
 
 class PaginationQuery(BaseModel):

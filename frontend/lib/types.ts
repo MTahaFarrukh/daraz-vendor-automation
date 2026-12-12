@@ -127,6 +127,35 @@ export type SourceHealth = {
   schema_signature: string | null;
 };
 
+export type DarazChannelHealth = {
+  id: string;
+  code: string;
+  name: string;
+  region: string;
+  base_url: string;
+  shop_id: string | null;
+  status: string;
+  active: boolean;
+  token_expires_at: string | null;
+  poll_watermark_at: string | null;
+  last_reconciled_at: string | null;
+  last_sync_run_id: string | null;
+  last_sync_status: string | null;
+  last_sync_at: string | null;
+};
+
+export type DarazIntegrationHealth = {
+  mode: string;
+  base_url: string;
+  app_key_configured: boolean;
+  app_secret_configured: boolean;
+  access_token_configured: boolean;
+  refresh_token_configured: boolean;
+  fixture_directory_configured: boolean;
+  ready: boolean;
+  channels: DarazChannelHealth[];
+};
+
 export type IntegrationHealth = {
   sheets_mode: string;
   read_only_scope: string;
@@ -136,6 +165,97 @@ export type IntegrationHealth = {
   fixture_directory_configured: boolean;
   ready: boolean;
   sources: SourceHealth[];
+  daraz?: DarazIntegrationHealth | null;
+};
+
+export type DarazOrderItem = {
+  id: string;
+  platform_order_item_id: string;
+  platform_item_id: string | null;
+  platform_sku_id: string | null;
+  seller_sku: string | null;
+  title: string;
+  variation: Record<string, unknown> | null;
+  variation_key: string | null;
+  color_family_raw: string | null;
+  color_family_normalized: string | null;
+  color_extraction_status: string;
+  qty: number;
+  unit_price: string | null;
+  paid_price: string | null;
+  item_status: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type OrderStatusHistory = {
+  id: string;
+  old_status: string | null;
+  new_status: string;
+  old_normalized_status: string | null;
+  new_normalized_status: string;
+  source: string;
+  event_at: string;
+  created_at: string;
+};
+
+export type DarazOrderSummary = {
+  id: string;
+  channel_id: string;
+  channel_code: string;
+  channel_name: string;
+  platform_order_id: string;
+  order_number: string | null;
+  platform_status: string;
+  normalized_status: string;
+  platform_statuses: string[];
+  payment_method: string | null;
+  currency: string;
+  total_amount: string | null;
+  shipping_region: string | null;
+  shipping_city: string | null;
+  platform_created_at: string | null;
+  platform_updated_at: string | null;
+  ingest_source: string;
+  first_seen_at: string;
+  last_synced_at: string;
+  items_count: number;
+  missing_color_count: number;
+  ambiguous_color_count: number;
+  color_values_raw: string[];
+};
+
+export type DarazOrderDetail = DarazOrderSummary & {
+  items: DarazOrderItem[];
+  status_history: OrderStatusHistory[];
+};
+
+export type DarazOrderList = {
+  items: DarazOrderSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
+export type DarazSyncRun = {
+  id: string;
+  channel_id: string;
+  channel_code: string;
+  channel_name: string;
+  status: string;
+  ingest_source: string;
+  query_mode: string;
+  orders_fetched: number;
+  orders_created: number;
+  orders_updated: number;
+  items_upserted: number;
+  missing_color_items: number;
+  ambiguous_color_items: number;
+  quarantined_items: number;
+  warnings_count: number;
+  error_summary: string | null;
+  started_at: string;
+  finished_at: string | null;
 };
 
 export type ApiErrorBody = {

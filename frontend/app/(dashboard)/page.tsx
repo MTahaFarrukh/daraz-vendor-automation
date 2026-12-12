@@ -9,6 +9,7 @@ import { SyncButton } from "@/components/sync-button";
 import { WarningsList } from "@/components/warnings-list";
 import { ApiError, apiFetch, formatDateTime } from "@/lib/api";
 import type {
+  DarazOrderList,
   IntegrationHealth,
   InventoryItemList,
   InventorySource,
@@ -22,6 +23,7 @@ export default function OverviewPage() {
   const [warnings, setWarnings] = useState<WarningGroup[]>([]);
   const [runs, setRuns] = useState<SyncRun[]>([]);
   const [totalItems, setTotalItems] = useState(0);
+  const [totalOrders, setTotalOrders] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -29,18 +31,26 @@ export default function OverviewPage() {
     setLoading(true);
     setError(null);
     try {
-      const [healthResult, sourceResult, warningResult, itemResult, runResult] =
-        await Promise.all([
-          apiFetch<IntegrationHealth>("/integrations/health"),
-          apiFetch<InventorySource[]>("/inventory/sources"),
-          apiFetch<WarningGroup[]>("/inventory/validation-warnings"),
-          apiFetch<InventoryItemList>("/inventory/items?limit=1"),
-          apiFetch<SyncRun[]>("/integrations/sync-runs?limit=6"),
-        ]);
+      const [
+        healthResult,
+        sourceResult,
+        warningResult,
+        itemResult,
+        orderResult,
+        runResult,
+      ] = await Promise.all([
+        apiFetch<IntegrationHealth>("/integrations/health"),
+        apiFetch<InventorySource[]>("/inventory/sources"),
+        apiFetch<WarningGroup[]>("/inventory/validation-warnings"),
+        apiFetch<InventoryItemList>("/inventory/items?limit=1"),
+        apiFetch<DarazOrderList>("/orders?limit=1"),
+        apiFetch<SyncRun[]>("/integrations/sync-runs?limit=6"),
+      ]);
       setHealth(healthResult);
       setSources(sourceResult);
       setWarnings(warningResult);
       setTotalItems(itemResult.total);
+      setTotalOrders(orderResult.total);
       setRuns(runResult);
     } catch (caught) {
       setError(
@@ -91,9 +101,13 @@ export default function OverviewPage() {
           hint="Across SARLZ and Evo & MTF sources"
         />
         <MetricCard
-          label="Sources"
-          value={loading ? "—" : sources.length}
-          hint="Both configured as read-only"
+          label="Daraz orders"
+          value={loading ? "—" : totalOrders}
+          hint={
+            health?.daraz
+              ? `Daraz mode: ${health.daraz.mode}`
+              : "Daraz ingestion status"
+          }
         />
         <MetricCard
           label="Latest warnings"

@@ -8,13 +8,20 @@ from sqlalchemy.orm import selectinload
 from app.api.deps import require_admin
 from app.core.config import Settings, get_settings
 from app.db.session import get_session
+from app.models.daraz import DarazChannel, DarazSyncRun
 from app.models.inventory import InventorySource, InventorySyncRun
 from app.models.operations import AppUser
+from app.schemas.daraz import (
+    DarazChannelHealthOut,
+    DarazIntegrationHealthOut,
+    DarazSyncRunOut,
+)
 from app.schemas.inventory import (
     IntegrationHealthOut,
     SourceHealthOut,
     SyncRunOut,
 )
+from app.services.daraz.factory import daraz_configuration_health
 from app.services.sheets.factory import sheets_configuration_health
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
@@ -46,6 +53,39 @@ async def integration_health(
                 schema_signature=source.schema_signature,
             )
         )
+    daraz_config = daraz_configuration_health(settings)
+    daraz_channels = (await session.scalars(select(DarazChannel).order_by(DarazChannel.code))).all()
+    channel_health: list[DarazChannelHealthOut] = []
+    for channel in daraz_channels:
+        daraz_run = await session.scalar(
+            select(DarazSyncRun)
+            .where(DarazSyncRun.channel_id == channel.id)
+            .order_by(DarazSyncRun.started_at.desc())
+            .limit(1)
+        )
+        channel_health.append(
+            DarazChannelHealthOut(
+                id=channel.id,
+                code=channel.code,
+                name=channel.name,
+                region=channel.region,
+                base_url=channel.base_url,
+                shop_id=channel.shop_id,
+                status=channel.status.value,
+                active=channel.active,
+                token_expires_at=channel.token_expires_at,
+                poll_watermark_at=channel.poll_watermark_at,
+                last_reconciled_at=channel.last_reconciled_at,
+                last_sync_run_id=daraz_run.id if daraz_run is not None else None,
+                last_sync_status=daraz_run.status.value if daraz_run is not None else None,
+                last_sync_at=(
+                    (daraz_run.finished_at or daraz_run.started_at)
+                    if daraz_run is not None
+                    else None
+                ),
+            )
+        )
+
     return IntegrationHealthOut(
         sheets_mode=config_health.mode,
         read_only_scope=config_health.read_only_scope,
@@ -55,7 +95,57 @@ async def integration_health(
         fixture_directory_configured=config_health.fixture_directory_configured,
         ready=config_health.ready,
         sources=source_health,
+        daraz=DarazIntegrationHealthOut(
+            mode=daraz_config.mode,
+            base_url=daraz_config.base_url,
+            app_key_configured=daraz_config.app_key_configured,
+            app_secret_configured=daraz_config.app_secret_configured,
+            access_token_configured=daraz_config.access_token_configured,
+            refresh_token_configured=daraz_config.refresh_token_configured,
+            fixture_directory_configured=daraz_config.fixture_directory_configured,
+            ready=daraz_config.ready,
+            channels=channel_health,
+        ),
     )
+
+
+@router.get("/daraz/sync-runs", response_model=list[DarazSyncRunOut])
+async def list_daraz_sync_runs(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    _user: Annotated[AppUser, Depends(require_admin)],
+    limit: int = Query(default=20, ge=1, le=100),
+) -> list[DarazSyncRunOut]:
+    runs = (
+        await session.scalars(
+            select(DarazSyncRun)
+            .options(selectinload(DarazSyncRun.channel))
+            .order_by(DarazSyncRun.started_at.desc())
+            .limit(limit)
+        )
+    ).all()
+    return [
+        DarazSyncRunOut(
+            id=run.id,
+            channel_id=run.channel_id,
+            channel_code=run.channel.code,
+            channel_name=run.channel.name,
+            status=run.status.value,
+            ingest_source=run.ingest_source.value,
+            query_mode=run.query_mode,
+            orders_fetched=run.orders_fetched,
+            orders_created=run.orders_created,
+            orders_updated=run.orders_updated,
+            items_upserted=run.items_upserted,
+            missing_color_items=run.missing_color_items,
+            ambiguous_color_items=run.ambiguous_color_items,
+            quarantined_items=run.quarantined_items,
+            warnings_count=len(run.warnings),
+            error_summary=run.error_summary,
+            started_at=run.started_at,
+            finished_at=run.finished_at,
+        )
+        for run in runs
+    ]
 
 
 @router.get("/sync-runs", response_model=list[SyncRunOut])

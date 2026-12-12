@@ -39,3 +39,32 @@ class JobRunStatus(StrEnum):
     RUNNING = "running"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
+
+
+class DarazChannelStatus(StrEnum):
+    ACTIVE = "active"
+    TOKEN_EXPIRED = "token_expired"
+    DISABLED = "disabled"
+    ERROR = "error"
+
+
+class NormalizedOrderStatus(StrEnum):
+    PENDING = "pending"
+    PROCESSING = "processing"
+    SHIPPED = "shipped"
+    DELIVERED = "delivered"
+    CANCELLED = "cancelled"
+    RETURNED = "returned"
+    UNKNOWN = "unknown"
+
+
+class OrderIngestSource(StrEnum):
+    POLL = "poll"
+    RECONCILE = "reconcile"
+    MANUAL = "manual"
+
+
+class ColorExtractionStatus(StrEnum):
+    PRESENT = "present"
+    MISSING = "missing"
+    AMBIGUOUS = "ambiguous"

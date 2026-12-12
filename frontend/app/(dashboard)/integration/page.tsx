@@ -2,11 +2,13 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { DarazSyncControls } from "@/components/daraz-sync-controls";
 import { StatusBadge } from "@/components/status-badge";
 import { SyncButton } from "@/components/sync-button";
 import { WarningsList } from "@/components/warnings-list";
 import { ApiError, apiFetch, formatDateTime } from "@/lib/api";
 import type {
+  DarazSyncRun,
   IntegrationHealth,
   SyncRun,
   WarningGroup,
@@ -30,6 +32,7 @@ function ConfigCheck({ label, ok }: { label: string; ok: boolean }) {
 export default function IntegrationPage() {
   const [health, setHealth] = useState<IntegrationHealth | null>(null);
   const [runs, setRuns] = useState<SyncRun[]>([]);
+  const [darazRuns, setDarazRuns] = useState<DarazSyncRun[]>([]);
   const [warnings, setWarnings] = useState<WarningGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -38,13 +41,15 @@ export default function IntegrationPage() {
     setLoading(true);
     setError(null);
     try {
-      const [healthResult, runResult, warningResult] = await Promise.all([
+      const [healthResult, runResult, darazRunResult, warningResult] = await Promise.all([
         apiFetch<IntegrationHealth>("/integrations/health"),
         apiFetch<SyncRun[]>("/integrations/sync-runs?limit=20"),
+        apiFetch<DarazSyncRun[]>("/integrations/daraz/sync-runs?limit=20"),
         apiFetch<WarningGroup[]>("/inventory/validation-warnings"),
       ]);
       setHealth(healthResult);
       setRuns(runResult);
+      setDarazRuns(darazRunResult);
       setWarnings(warningResult);
     } catch (caught) {
       setError(
@@ -223,6 +228,100 @@ export default function IntegrationPage() {
                 <tr>
                   <td className="table-cell text-slate-500" colSpan={9}>
                     No sync runs yet.
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div className="card p-5">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="eyebrow">Daraz Open Platform</p>
+            <h2 className="mt-1 text-lg font-semibold text-white">
+              Daraz order ingestion &amp; channels
+            </h2>
+            <p className="mt-1 text-sm text-slate-500">
+              Mode: {health?.daraz?.mode ?? "checking..."} · Base URL:{" "}
+              {health?.daraz?.base_url ?? "—"}
+            </p>
+          </div>
+          <DarazSyncControls onComplete={load} />
+        </div>
+        <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          <ConfigCheck
+            label="App key"
+            ok={health?.daraz?.app_key_configured ?? false}
+          />
+          <ConfigCheck
+            label="App secret"
+            ok={health?.daraz?.app_secret_configured ?? false}
+          />
+          <ConfigCheck
+            label="Access token"
+            ok={health?.daraz?.access_token_configured ?? false}
+          />
+          <ConfigCheck
+            label="Refresh token"
+            ok={health?.daraz?.refresh_token_configured ?? false}
+          />
+        </div>
+        {health?.daraz?.channels && health.daraz.channels.length > 0 ? (
+          <div className="mt-4 grid gap-3 lg:grid-cols-2">
+            {health.daraz.channels.map((channel) => (
+              <div
+                key={channel.id}
+                className="rounded-lg border border-line/60 bg-ink/40 px-4 py-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm font-medium text-white">{channel.name}</p>
+                  <StatusBadge value={channel.status} />
+                </div>
+                <p className="mt-2 text-xs text-slate-500">
+                  Watermark: {formatDateTime(channel.poll_watermark_at)} · Last reconcile:{" "}
+                  {formatDateTime(channel.last_reconciled_at)}
+                </p>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        <div className="mt-4 overflow-x-auto">
+          <table className="w-full min-w-[56rem] border-collapse">
+            <thead>
+              <tr>
+                <th className="table-head">Channel</th>
+                <th className="table-head">Mode</th>
+                <th className="table-head">Status</th>
+                <th className="table-head">Created</th>
+                <th className="table-head">Updated</th>
+                <th className="table-head">Items</th>
+                <th className="table-head">Missing Color</th>
+                <th className="table-head">Started</th>
+              </tr>
+            </thead>
+            <tbody>
+              {darazRuns.map((run) => (
+                <tr key={run.id}>
+                  <td className="table-cell">{run.channel_name}</td>
+                  <td className="table-cell text-slate-400">{run.query_mode}</td>
+                  <td className="table-cell">
+                    <StatusBadge value={run.status} />
+                  </td>
+                  <td className="table-cell">{run.orders_created}</td>
+                  <td className="table-cell">{run.orders_updated}</td>
+                  <td className="table-cell">{run.items_upserted}</td>
+                  <td className="table-cell">{run.missing_color_items}</td>
+                  <td className="table-cell text-slate-500">
+                    {formatDateTime(run.started_at)}
+                  </td>
+                </tr>
+              ))}
+              {!loading && darazRuns.length === 0 ? (
+                <tr>
+                  <td className="table-cell text-slate-500" colSpan={8}>
+                    No Daraz order sync runs yet.
                   </td>
                 </tr>
               ) : null}

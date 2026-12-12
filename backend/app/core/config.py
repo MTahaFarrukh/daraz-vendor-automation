@@ -17,6 +17,11 @@ class SheetsDataMode(StrEnum):
     FIXTURES = "fixtures"
 
 
+class DarazDataMode(StrEnum):
+    LIVE = "live"
+    FIXTURES = "fixtures"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=("../.env", ".env"),
@@ -34,6 +39,7 @@ class Settings(BaseSettings):
     database_url: str
     session_secret: SecretStr
     token_encryption_key: SecretStr
+    token_encryption_key_previous: SecretStr | None = None
     api_internal_token: SecretStr = SecretStr("")
     session_ttl_minutes: int = 480
     session_cookie_name: str = "daraz_admin_session"
@@ -49,6 +55,15 @@ class Settings(BaseSettings):
     daraz_access_token: SecretStr | None = None
     daraz_refresh_token: SecretStr | None = None
     daraz_shop_id: str | None = None
+    daraz_data_mode: DarazDataMode = DarazDataMode.LIVE
+    daraz_fixture_dir: Path | None = None
+    order_poll_interval_seconds: int = 300
+    daraz_poll_overlap_minutes: int = 30
+    daraz_initial_lookback_days: int = 30
+    daraz_reconcile_interval_seconds: int = 3600
+    daraz_reconcile_lookback_days: int = 30
+    daraz_request_timeout_seconds: float = 30.0
+    daraz_token_refresh_within_minutes: int = 60
 
     google_service_account_file: Path | None = None
     google_sheet_sarlz_spreadsheet_id: str | None = None
@@ -71,12 +86,14 @@ class Settings(BaseSettings):
     @field_validator(
         "admin_username",
         "admin_password_bootstrap",
+        "token_encryption_key_previous",
         "daraz_base_url",
         "daraz_app_key",
         "daraz_app_secret",
         "daraz_access_token",
         "daraz_refresh_token",
         "daraz_shop_id",
+        "daraz_fixture_dir",
         "google_service_account_file",
         "google_sheet_sarlz_spreadsheet_id",
         "google_sheet_evomtf_spreadsheet_id",
@@ -100,6 +117,13 @@ class Settings(BaseSettings):
             raise ValueError("secret values must be at least 32 characters")
         return value
 
+    @field_validator("token_encryption_key_previous")
+    @classmethod
+    def validate_previous_encryption_key(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and len(value.get_secret_value()) < 32:
+            raise ValueError("TOKEN_ENCRYPTION_KEY_PREVIOUS must be at least 32 characters")
+        return value
+
     @field_validator("log_level")
     @classmethod
     def validate_log_level(cls, value: str) -> str:
@@ -109,11 +133,39 @@ class Settings(BaseSettings):
             raise ValueError(f"LOG_LEVEL must be one of {sorted(allowed)}")
         return normalized
 
-    @field_validator("sheets_sync_interval_seconds")
+    @field_validator("sheets_sync_interval_seconds", "order_poll_interval_seconds")
     @classmethod
     def validate_sync_interval(cls, value: int) -> int:
         if value < 60:
-            raise ValueError("SHEETS_SYNC_INTERVAL_SECONDS must be at least 60")
+            raise ValueError("sync/poll interval seconds must be at least 60")
+        return value
+
+    @field_validator("daraz_reconcile_interval_seconds")
+    @classmethod
+    def validate_reconcile_interval(cls, value: int) -> int:
+        if value < 300:
+            raise ValueError("DARAZ_RECONCILE_INTERVAL_SECONDS must be at least 300")
+        return value
+
+    @field_validator("daraz_initial_lookback_days", "daraz_reconcile_lookback_days")
+    @classmethod
+    def validate_positive_days(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("lookback days must be at least 1")
+        return value
+
+    @field_validator("daraz_poll_overlap_minutes")
+    @classmethod
+    def validate_overlap_minutes(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("DARAZ_POLL_OVERLAP_MINUTES cannot be negative")
+        return value
+
+    @field_validator("daraz_request_timeout_seconds")
+    @classmethod
+    def validate_timeout_seconds(cls, value: float) -> float:
+        if value < 1.0:
+            raise ValueError("DARAZ_REQUEST_TIMEOUT_SECONDS must be at least 1.0")
         return value
 
     @property

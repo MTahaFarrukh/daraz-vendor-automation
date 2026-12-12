@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.v1 import auth, health, integrations, internal, inventory
+from app.api.v1 import auth, health, integrations, internal, inventory, orders
 from app.core.config import Settings, get_settings
 from app.core.errors import ApplicationError, RateLimitError
 from app.core.logging import configure_logging, request_id_ctx
@@ -145,6 +145,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router)
     app.include_router(auth.router, prefix=app_settings.api_v1_prefix)
     app.include_router(inventory.router, prefix=app_settings.api_v1_prefix)
+    app.include_router(orders.router, prefix=app_settings.api_v1_prefix)
     app.include_router(integrations.router, prefix=app_settings.api_v1_prefix)
     app.include_router(internal.router)
 

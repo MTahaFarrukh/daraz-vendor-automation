@@ -9,6 +9,7 @@ import type { User } from "@/lib/types";
 
 const navigation = [
   { href: "/", label: "Overview" },
+  { href: "/orders", label: "Orders" },
   { href: "/inventory", label: "Inventory" },
   { href: "/integration", label: "Integration" },
 ];
@@ -100,7 +101,7 @@ export default function DashboardLayout({
                   Daraz Vendor Automation
                 </span>
                 <span className="block text-[11px] uppercase tracking-[0.18em] text-slate-500">
-                  Read-only inventory
+                  Operations console
                 </span>
               </span>
             </Link>
