@@ -8,11 +8,17 @@ from app.models.daraz import (
 )
 from app.models.enums import (
     ColorExtractionStatus,
+    ColorMatchMode,
     DarazChannelStatus,
     IdentityStatus,
     JobRunStatus,
+    MappingSource,
+    MappingStatus,
+    MatchingReviewReason,
+    MatchingReviewStatus,
     NormalizedOrderStatus,
     OrderIngestSource,
+    OrderItemMatchStatus,
     SourceKey,
     SyncRunStatus,
     TotalQuantityValidation,
@@ -26,6 +32,12 @@ from app.models.inventory import (
     InventoryStockLevel,
     InventorySyncRun,
 )
+from app.models.matching import (
+    MappingAuditLog,
+    MatchingReview,
+    ProductMapping,
+    SourceSelectionLearning,
+)
 from app.models.operations import AppSetting, AppUser, AuditLog, JobRun
 from app.models.vendor import Vendor
 
@@ -34,6 +46,7 @@ __all__ = [
     "AppUser",
     "AuditLog",
     "ColorExtractionStatus",
+    "ColorMatchMode",
     "DarazChannel",
     "DarazChannelStatus",
     "DarazOAuthState",
@@ -48,9 +61,18 @@ __all__ = [
     "InventorySyncRun",
     "JobRun",
     "JobRunStatus",
+    "MappingAuditLog",
+    "MappingSource",
+    "MappingStatus",
+    "MatchingReview",
+    "MatchingReviewReason",
+    "MatchingReviewStatus",
     "NormalizedOrderStatus",
     "OrderIngestSource",
+    "OrderItemMatchStatus",
     "OrderStatusHistory",
+    "ProductMapping",
+    "SourceSelectionLearning",
     "SourceKey",
     "SyncRunStatus",
     "TotalQuantityValidation",

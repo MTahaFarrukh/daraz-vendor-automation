@@ -1,7 +1,12 @@
+import hashlib
 import logging
+import re
+import traceback
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import select
@@ -46,8 +51,12 @@ from app.services.daraz.tokens import (
     resolve_access_token,
     token_expires_soon,
 )
+from app.services.matching.service import evaluate_order_item
 
 logger = logging.getLogger(__name__)
+
+SyncStage = Literal["setup", "fetch", "parse", "load", "upsert", "matching", "commit"]
+_sync_stage: ContextVar[SyncStage] = ContextVar("daraz_sync_stage", default="setup")
 
 PAGE_SIZE = 100
 MAX_OFFSET = 5000
@@ -313,6 +322,7 @@ class DarazOrderSyncService:
 
         counters = _RunCounters()
         warnings: list[dict[str, Any]] = []
+        stage_token = _sync_stage.set("fetch")
         try:
             max_updated_at = await self._fetch_and_persist_window(
                 channel_id=channel_id,
@@ -329,6 +339,7 @@ class DarazOrderSyncService:
                 else (watermark_before if watermark_before is not None else now)
             )
             finished = datetime.now(UTC)
+            _set_sync_stage("load")
             async with self._session_factory() as session:
                 saved_channel = await session.get(DarazChannel, channel_id)
                 saved_sync_run = await session.get(DarazSyncRun, run_id)
@@ -349,6 +360,7 @@ class DarazOrderSyncService:
                     saved_job_run.status = JobRunStatus.SUCCEEDED
                     saved_job_run.finished_at = finished
                     saved_job_run.stats = counters.as_dict()
+                _set_sync_stage("commit")
                 await session.commit()
             return DarazSyncRunResult(
                 id=run_id,
@@ -373,6 +385,20 @@ class DarazOrderSyncService:
         except Exception as exc:
             finished = datetime.now(UTC)
             safe_msg = _safe_error(exc)[:1000]
+            if isinstance(exc, ApplicationError):
+                logger.error(
+                    "Daraz order sync failed",
+                    extra={
+                        "event": "daraz_order_sync_failed",
+                        "error_code": exc.code,
+                    },
+                )
+            else:
+                _log_unexpected_sync_failure(
+                    exc,
+                    stage=_sync_stage.get(),
+                    sync_run_id=run_id,
+                )
             async with self._session_factory() as session:
                 failed_channel = await session.get(DarazChannel, channel_id)
                 failed_sync_run = await session.get(DarazSyncRun, run_id)
@@ -397,7 +423,6 @@ class DarazOrderSyncService:
                     failed_job_run.error_summary = safe_msg
                     failed_job_run.stats = counters.as_dict()
                 await session.commit()
-            logger.error("Daraz order sync failed for %s: %s", channel_code, safe_msg)
             return DarazSyncRunResult(
                 id=run_id,
                 channel_id=channel_id,
@@ -418,6 +443,8 @@ class DarazOrderSyncService:
                 started_at=now,
                 finished_at=finished,
             )
+        finally:
+            _sync_stage.reset(stage_token)
 
     async def _run_locked_reconcile(
         self,
@@ -468,6 +495,7 @@ class DarazOrderSyncService:
 
         counters = _RunCounters()
         warnings: list[dict[str, Any]] = []
+        stage_token = _sync_stage.set("fetch")
         try:
             # 1. Remote sweep for older non-terminal orders (especially ready_to_ship)
             # whose updated_at did not advance into update_after polling windows.
@@ -475,6 +503,7 @@ class DarazOrderSyncService:
             for daraz_status in RECONCILE_STATUSES:
                 offset = 0
                 for _page in range(RECONCILE_MAX_PAGES_PER_STATUS):
+                    _set_sync_stage("fetch")
                     resp = await self._call_with_token_retry(
                         channel_id,
                         lambda token, s=daraz_status, off=offset: self._client.get_orders(
@@ -488,6 +517,7 @@ class DarazOrderSyncService:
                             sort_direction="ASC",
                         ),
                     )
+                    _set_sync_stage("parse")
                     orders = _extract_orders_list(resp)
                     if not orders:
                         break
@@ -514,6 +544,7 @@ class DarazOrderSyncService:
 
             # 2. Refresh oldest local non-terminal orders so terminal transitions
             # missed by polling windows are captured cleanly.
+            _set_sync_stage("load")
             async with self._session_factory() as session:
                 stale_open_ids = (
                     await session.scalars(
@@ -532,12 +563,14 @@ class DarazOrderSyncService:
                 local_orders: list[dict[str, Any]] = []
                 for oid in pending_local:
                     try:
+                        _set_sync_stage("fetch")
                         single = await self._call_with_token_retry(
                             channel_id,
                             lambda token, target=oid: self._client.get_order(
                                 access_token=token, order_id=target
                             ),
                         )
+                        _set_sync_stage("parse")
                         order_data = single.get("data")
                         if isinstance(order_data, dict) and order_data.get("order_id"):
                             local_orders.append(order_data)
@@ -560,6 +593,7 @@ class DarazOrderSyncService:
                     )
 
             finished = datetime.now(UTC)
+            _set_sync_stage("load")
             async with self._session_factory() as session:
                 saved_channel = await session.get(DarazChannel, channel_id)
                 saved_sync_run = await session.get(DarazSyncRun, run_id)
@@ -579,6 +613,7 @@ class DarazOrderSyncService:
                     saved_job_run.status = JobRunStatus.SUCCEEDED
                     saved_job_run.finished_at = finished
                     saved_job_run.stats = counters.as_dict()
+                _set_sync_stage("commit")
                 await session.commit()
 
             return DarazSyncRunResult(
@@ -604,6 +639,20 @@ class DarazOrderSyncService:
         except Exception as exc:
             finished = datetime.now(UTC)
             safe_msg = _safe_error(exc)[:1000]
+            if isinstance(exc, ApplicationError):
+                logger.error(
+                    "Daraz order reconciliation failed",
+                    extra={
+                        "event": "daraz_order_reconcile_failed",
+                        "error_code": exc.code,
+                    },
+                )
+            else:
+                _log_unexpected_sync_failure(
+                    exc,
+                    stage=_sync_stage.get(),
+                    sync_run_id=run_id,
+                )
             async with self._session_factory() as session:
                 failed_sync_run = await session.get(DarazSyncRun, run_id)
                 failed_job_run = await session.get(JobRun, job_run_id)
@@ -637,6 +686,8 @@ class DarazOrderSyncService:
                 started_at=now,
                 finished_at=finished,
             )
+        finally:
+            _sync_stage.reset(stage_token)
 
     async def _fetch_and_persist_window(
         self,
@@ -651,6 +702,7 @@ class DarazOrderSyncService:
         depth: int = 0,
     ) -> datetime | None:
         sort_by = "updated_at" if query_mode == "update_after" else "created_at"
+        _set_sync_stage("fetch")
         first_resp = await self._call_orders_window(
             channel_id=channel_id,
             query_mode=query_mode,
@@ -659,6 +711,7 @@ class DarazOrderSyncService:
             offset=0,
             sort_by=sort_by,
         )
+        _set_sync_stage("parse")
         total_reported = _extract_count_total(first_resp)
         span_seconds = (window_end - window_start).total_seconds()
         if (
@@ -696,6 +749,7 @@ class DarazOrderSyncService:
         resp = first_resp
 
         while True:
+            _set_sync_stage("parse")
             orders = _extract_orders_list(resp)
             if not orders:
                 break
@@ -756,6 +810,7 @@ class DarazOrderSyncService:
         offset: int,
         sort_by: str,
     ) -> dict[str, Any]:
+        _set_sync_stage("fetch")
         start_iso = window_start.replace(microsecond=0).isoformat()
         end_iso = window_end.replace(microsecond=0).isoformat()
         if query_mode == "update_after":
@@ -797,7 +852,9 @@ class DarazOrderSyncService:
         warnings: list[dict[str, Any]],
     ) -> None:
         order_ids = [str(order["order_id"]) for order in orders]
+        _set_sync_stage("fetch")
         items_by_order = await self._fetch_items_for_orders(channel_id, order_ids)
+        _set_sync_stage("upsert")
         async with self._session_factory() as session:
             for order in orders:
                 oid = str(order["order_id"])
@@ -812,6 +869,7 @@ class DarazOrderSyncService:
                     warnings=warnings,
                     counters=counters,
                 )
+            _set_sync_stage("commit")
             await session.commit()
 
     async def _fetch_items_for_orders(
@@ -824,12 +882,14 @@ class DarazOrderSyncService:
             chunk = order_ids[start : start + ITEMS_BATCH_SIZE]
             returned: set[str] = set()
             try:
+                _set_sync_stage("fetch")
                 multi = await self._call_with_token_retry(
                     channel_id,
                     lambda token, ids=chunk: self._client.get_multiple_order_items(
                         access_token=token, order_ids=ids
                     ),
                 )
+                _set_sync_stage("parse")
                 data = multi.get("data")
                 if isinstance(data, list):
                     for entry in data:
@@ -847,18 +907,24 @@ class DarazOrderSyncService:
                             returned.add(oid)
             except ApplicationError as exc:
                 logger.warning(
-                    "Batch order items call failed, falling back per order: %s", exc.message
+                    "Batch order items call failed; using per-order fallback",
+                    extra={
+                        "event": "daraz_order_items_fallback",
+                        "error_code": exc.code,
+                    },
                 )
 
             for oid in chunk:
                 if oid in returned:
                     continue
+                _set_sync_stage("fetch")
                 resp = await self._call_with_token_retry(
                     channel_id,
                     lambda token, target=oid: self._client.get_order_items(
                         access_token=token, order_id=target
                     ),
                 )
+                _set_sync_stage("parse")
                 by_order[oid] = _extract_order_items_list(resp)
         return by_order
 
@@ -874,6 +940,7 @@ class DarazOrderSyncService:
         warnings: list[dict[str, Any]],
         counters: "_RunCounters",
     ) -> None:
+        _set_sync_stage("parse")
         platform_order_id = str(raw_order.get("order_id") or "").strip()
         statuses = extract_status_list(raw_order)
         platform_status = ",".join(statuses)[:120] if statuses else "unknown"
@@ -884,6 +951,7 @@ class DarazOrderSyncService:
         updated_dt = parse_utc_datetime(raw_order.get("updated_at") or raw_order.get("created_at"))
         event_at = updated_dt or created_dt or now
 
+        _set_sync_stage("upsert")
         order_row = await session.scalar(
             select(DarazOrder)
             .where(
@@ -975,6 +1043,7 @@ class DarazOrderSyncService:
 
         existing_items_by_id = {item.platform_order_item_id: item for item in order_row.items}
         for raw_item in raw_items:
+            _set_sync_stage("parse")
             item_id = str(
                 raw_item.get("order_item_id") or raw_item.get("orderItemId") or ""
             ).strip()
@@ -1024,6 +1093,7 @@ class DarazOrderSyncService:
                 str(raw_item.get("sku_id") or raw_item.get("SkuId") or "").strip()[:120] or None
             )
 
+            _set_sync_stage("upsert")
             item_row = existing_items_by_id.get(item_id)
             if item_row is None:
                 item_row = DarazOrderItem(
@@ -1062,7 +1132,11 @@ class DarazOrderSyncService:
                 item_row.paid_price = paid_price
                 item_row.item_status = item_status
                 item_row.raw_payload = sanitized_item if isinstance(sanitized_item, dict) else {}
+            await session.flush()
+            _set_sync_stage("matching")
+            await evaluate_order_item(session, item_row)
             counters.items_upserted += 1
+            _set_sync_stage("upsert")
 
     async def _call_with_token_retry(
         self,
@@ -1190,3 +1264,47 @@ def _safe_error(error: Exception) -> str:
     if isinstance(error, ApplicationError):
         return error.message
     return "Unexpected Daraz sync failure. Check server logs for details."
+
+
+def _set_sync_stage(stage: SyncStage) -> None:
+    _sync_stage.set(stage)
+
+
+def _log_unexpected_sync_failure(
+    error: Exception,
+    *,
+    stage: SyncStage,
+    sync_run_id: UUID,
+) -> None:
+    source_file, source_line = _sanitized_exception_location(error)
+    error_type = type(error).__name__
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,79}", error_type) is None:
+        error_type = "UnexpectedError"
+    logger.error(
+        "Unexpected Daraz order sync failure",
+        extra={
+            "event": "daraz_order_sync_unexpected_failure",
+            "error_type": error_type,
+            "source_file": source_file,
+            "source_line": source_line,
+            "sync_stage": stage,
+            "sync_run_ref": hashlib.sha256(sync_run_id.bytes).hexdigest()[:16],
+        },
+    )
+
+
+def _sanitized_exception_location(error: Exception) -> tuple[str, int]:
+    app_root = Path(__file__).resolve().parents[2]
+    for frame in reversed(traceback.extract_tb(error.__traceback__)):
+        try:
+            relative_path = Path(frame.filename).resolve().relative_to(app_root)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        source_file = relative_path.as_posix()
+        if (
+            re.fullmatch(r"[A-Za-z0-9_./-]{1,160}", source_file) is not None
+            and ".." not in relative_path.parts
+            and frame.lineno is not None
+        ):
+            return source_file, frame.lineno
+    return "external", 0

@@ -165,6 +165,7 @@ export default function OrderDetailPage() {
                         </span>
                       ) : null}
                       <StatusBadge value={item.color_extraction_status} />
+                      <StatusBadge value={item.match_status} />
                       {item.item_status ? <StatusBadge value={item.item_status} /> : null}
                     </div>
                   </div>

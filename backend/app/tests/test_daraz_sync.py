@@ -1,6 +1,10 @@
+import hashlib
+import json
+import logging
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from pydantic import SecretStr
@@ -10,6 +14,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.config import Settings
 from app.core.crypto import decrypt_token
+from app.core.logging import JsonFormatter
 from app.models.daraz import (
     DarazChannel,
     DarazOrder,
@@ -25,8 +30,47 @@ from app.models.enums import (
     SyncRunStatus,
 )
 from app.services.daraz.client import FixtureDarazClient
-from app.services.daraz.sync import DarazOrderSyncService
+from app.services.daraz.sync import (
+    DarazOrderSyncService,
+    _log_unexpected_sync_failure,
+)
 from app.workers.main import build_scheduler
+
+
+def test_unexpected_sync_diagnostics_redact_sensitive_exception_details(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.ERROR, logger="app.services.daraz.sync")
+    run_id = uuid4()
+    raw_message = (
+        "Bearer bearer-secret access_token=access-secret buyer_name=Private Person "
+        "email=private@example.com order_id=order-secret-123 phone=+15551234567"
+    )
+    try:
+        raise RuntimeError(raw_message)
+    except RuntimeError as error:
+        _log_unexpected_sync_failure(error, stage="upsert", sync_run_id=run_id)
+
+    record = caplog.records[-1]
+    diagnostic = json.loads(JsonFormatter().format(record))
+    assert diagnostic["message"] == "Unexpected Daraz order sync failure"
+    assert diagnostic["event"] == "daraz_order_sync_unexpected_failure"
+    assert diagnostic["error_type"] == "RuntimeError"
+    assert diagnostic["source_file"] == "tests/test_daraz_sync.py"
+    assert diagnostic["source_line"] > 0
+    assert diagnostic["sync_stage"] == "upsert"
+    assert diagnostic["sync_run_ref"] == hashlib.sha256(run_id.bytes).hexdigest()[:16]
+    for sensitive_value in (
+        raw_message,
+        "bearer-secret",
+        "access-secret",
+        "Private Person",
+        "private@example.com",
+        "order-secret-123",
+        "+15551234567",
+        str(run_id),
+    ):
+        assert sensitive_value not in json.dumps(diagnostic)
 
 
 class DynamicFakeDarazClient:

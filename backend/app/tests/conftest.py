@@ -5,6 +5,9 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.dialects.postgresql.asyncpg import PGDialect_asyncpg
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -13,14 +16,97 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import NullPool
 
-TEST_DATABASE_URL = os.environ.get(
-    "TEST_DATABASE_URL",
-    "postgresql+asyncpg://daraz:daraz_local_only@127.0.0.1:55432/daraz_vendor_test",
-)
+LOCAL_TEST_HOSTS = {"127.0.0.1", "localhost", "::1"}
+TEST_DATABASE_NAME_PREFIX = "daraz_vendor_test"
+
+
+def validate_test_database_url(value: str | None) -> str:
+    if value is None or not value.strip():
+        raise pytest.UsageError(
+            "TEST_DATABASE_URL is required. Refusing to run destructive tests without an "
+            "explicit isolated PostgreSQL test database."
+        )
+
+    url = value.strip()
+    try:
+        parsed = make_url(url)
+    except (ArgumentError, TypeError, ValueError) as exc:
+        raise pytest.UsageError("TEST_DATABASE_URL is malformed.") from exc
+
+    if parsed.drivername != "postgresql+asyncpg":
+        raise pytest.UsageError("TEST_DATABASE_URL must use the postgresql+asyncpg URL scheme.")
+
+    try:
+        args, connect_args = PGDialect_asyncpg().create_connect_args(parsed)
+    except (ArgumentError, TypeError, ValueError) as exc:
+        raise pytest.UsageError(
+            "TEST_DATABASE_URL is malformed or has invalid connection settings."
+        ) from exc
+
+    if args:
+        raise pytest.UsageError("TEST_DATABASE_URL cannot contain positional connection arguments.")
+
+    effective_host = connect_args.get("host")
+    if isinstance(effective_host, str):
+        hostname = effective_host.lower()
+        if "supabase.co" in hostname or "supabase.com" in hostname:
+            raise pytest.UsageError(
+                "TEST_DATABASE_URL cannot point to Supabase. Use an isolated local test database."
+            )
+    else:
+        hostname = ""
+    if hostname not in LOCAL_TEST_HOSTS:
+        raise pytest.UsageError(
+            "TEST_DATABASE_URL must resolve to a local test database host "
+            "(127.0.0.1, localhost, or ::1); remote/shared hosts, multi-host, and socket hosts "
+            "are forbidden."
+        )
+
+    effective_port = connect_args.get("port", 5432)
+    if (
+        isinstance(effective_port, bool)
+        or not isinstance(effective_port, int)
+        or not 1 <= effective_port <= 65535
+    ):
+        raise pytest.UsageError("TEST_DATABASE_URL must resolve to a valid local PostgreSQL port.")
+
+    database_name = connect_args.get("database")
+    if not isinstance(database_name, str):
+        database_name = ""
+    database_name = database_name.strip()
+    if (
+        not database_name
+        or database_name != TEST_DATABASE_NAME_PREFIX
+        and not database_name.startswith(f"{TEST_DATABASE_NAME_PREFIX}_")
+    ):
+        raise pytest.UsageError(
+            "TEST_DATABASE_URL must use a dedicated database named daraz_vendor_test "
+            "(or daraz_vendor_test_<suffix>)."
+        )
+
+    if parsed.query:
+        raise pytest.UsageError(
+            "TEST_DATABASE_URL query parameters are forbidden; connection options must not "
+            "override the validated local destination."
+        )
+
+    allowed_connect_args = {"host", "database", "user", "password", "port"}
+    unexpected_args = set(connect_args) - allowed_connect_args
+    if unexpected_args:
+        raise pytest.UsageError("TEST_DATABASE_URL contains unexpected connection options.")
+
+    return url
+
+
+TEST_DATABASE_URL = validate_test_database_url(os.environ.get("TEST_DATABASE_URL"))
+
+# Force application configuration used by test fixtures and API dependencies onto
+# the already validated test database. An existing DATABASE_URL cannot override it.
+os.environ["DATABASE_URL"] = TEST_DATABASE_URL
+
 FIXTURE_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "sheets"
 DARAZ_FIXTURE_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "daraz"
 
-os.environ.setdefault("DATABASE_URL", TEST_DATABASE_URL)
 os.environ.setdefault("APP_ENV", "test")
 os.environ.setdefault("SESSION_SECRET", "test-session-secret-" + "x" * 32)
 os.environ.setdefault("TOKEN_ENCRYPTION_KEY", "test-token-encryption-key-" + "y" * 32)
@@ -49,7 +135,11 @@ from app.models import (  # noqa: E402,F401
     InventoryStockLevel,
     InventorySyncRun,
     JobRun,
+    MappingAuditLog,
+    MatchingReview,
     OrderStatusHistory,
+    ProductMapping,
+    SourceSelectionLearning,
     Vendor,
 )
 from app.services.daraz.client import FixtureDarazClient  # noqa: E402
@@ -73,7 +163,8 @@ async def _reset(engine: AsyncEngine) -> None:
     async with engine.begin() as connection:
         await connection.execute(
             text(
-                "TRUNCATE TABLE daraz_oauth_states, order_status_history, daraz_order_items, "
+                "TRUNCATE TABLE source_selection_learning, matching_reviews, mapping_audit_logs, product_mappings, "
+                "daraz_oauth_states, order_status_history, daraz_order_items, "
                 "daraz_orders, daraz_sync_runs, daraz_channels, job_runs, audit_logs, "
                 "inventory_stock_levels, inventory_aliases, "
                 "inventory_items, inventory_sync_runs RESTART IDENTITY CASCADE"

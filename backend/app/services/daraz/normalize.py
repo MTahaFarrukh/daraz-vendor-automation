@@ -173,7 +173,7 @@ def extract_status_list(order: dict[str, Any]) -> list[str]:
     if isinstance(raw, str):
         stripped = raw.strip()
         return [stripped] if stripped else []
-    if isinstance(raw, (list, tuple, set)):
+    if isinstance(raw, list | tuple | set):
         return [str(entry).strip() for entry in raw if entry is not None and str(entry).strip()]
     stripped = str(raw).strip()
     return [stripped] if stripped else []
@@ -302,6 +302,7 @@ def extract_variation_and_color(item: dict[str, Any]) -> ExtractedVariation:
     color_raw_candidates: list[str] = []
     color_norm_candidates: list[str] = []
     canonical_pairs: dict[str, str] = {}
+    non_color_values: dict[str, tuple[str, list[tuple[str, str]]]] = {}
 
     for attr_name, attr_value in attributes:
         norm_key = _normalize_attr_key(attr_name)
@@ -314,6 +315,15 @@ def extract_variation_and_color(item: dict[str, Any]) -> ExtractedVariation:
                 color_norm_candidates.append(norm_val)
         else:
             canonical_pairs.setdefault(attr_name.strip(), attr_value.strip())
+            if norm_key:
+                display_name, values = non_color_values.setdefault(
+                    norm_key, (attr_name.strip(), [])
+                )
+                normalized_value = normalize_color_family(attr_value)
+                if normalized_value and all(
+                    existing_norm != normalized_value for _, existing_norm in values
+                ):
+                    values.append((attr_value.strip(), normalized_value))
 
     distinct_norms = list(dict.fromkeys(color_norm_candidates))
     distinct_raws = list(dict.fromkeys(color_raw_candidates))
@@ -331,13 +341,30 @@ def extract_variation_and_color(item: dict[str, Any]) -> ExtractedVariation:
         color_raw = distinct_raws[0][:160]
         color_norm = distinct_norms[0][:160]
 
+    variation_conflicts = [
+        {"name": display_name, "values": [raw_value for raw_value, _ in values]}
+        for normalized_name, (display_name, values) in non_color_values.items()
+        if len(values) > 1
+    ]
+    conflicting_names = {
+        normalized_name
+        for normalized_name, (_, values) in non_color_values.items()
+        if len(values) > 1
+    }
+
     key_parts: list[str] = []
     if color_norm is not None:
         key_parts.append(f"Color Family={color_norm}")
     elif color_status is ColorExtractionStatus.AMBIGUOUS:
         key_parts.append("Color Family=__ambiguous__")
     for name in sorted(canonical_pairs, key=lambda k: k.casefold()):
-        key_parts.append(f"{name}={canonical_pairs[name]}")
+        if _normalize_attr_key(name) not in conflicting_names:
+            key_parts.append(f"{name}={canonical_pairs[name]}")
+    key_parts.extend(
+        f"{display_name}=__ambiguous__"
+        for normalized_name, (display_name, values) in sorted(non_color_values.items())
+        if len(values) > 1
+    )
     variation_key = ";".join(key_parts)[:512] if key_parts else None
 
     if raw_variation is None and not attributes:
@@ -347,6 +374,7 @@ def extract_variation_and_color(item: dict[str, Any]) -> ExtractedVariation:
             "raw": redact_value(raw_variation),
             "attributes": [{"name": name, "value": val} for name, val in attributes],
             "color_family_candidates": distinct_raws,
+            "variation_conflicts": variation_conflicts,
         }
 
     return ExtractedVariation(

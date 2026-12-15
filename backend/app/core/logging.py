@@ -103,7 +103,20 @@ class JsonFormatter(logging.Formatter):
             payload["request_id"] = request_id
         if record.exc_info:
             payload["exception"] = _redact(self.formatException(record.exc_info))
-        for key in ("event", "method", "path", "status_code", "duration_ms", "user_id"):
+        for key in (
+            "event",
+            "method",
+            "path",
+            "status_code",
+            "duration_ms",
+            "user_id",
+            "error_code",
+            "error_type",
+            "source_file",
+            "source_line",
+            "sync_stage",
+            "sync_run_ref",
+        ):
             value = getattr(record, key, None)
             if value is not None:
                 payload[key] = _redact(value)

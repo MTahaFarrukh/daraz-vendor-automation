@@ -32,6 +32,7 @@ function ConfigCheck({ label, ok }: { label: string; ok: boolean }) {
 
 export default function IntegrationPage() {
   const [health, setHealth] = useState<IntegrationHealth | null>(null);
+  const [selectedDarazChannelId, setSelectedDarazChannelId] = useState("");
   const [runs, setRuns] = useState<SyncRun[]>([]);
   const [darazRuns, setDarazRuns] = useState<DarazSyncRun[]>([]);
   const [warnings, setWarnings] = useState<WarningGroup[]>([]);
@@ -90,6 +91,12 @@ export default function IntegrationPage() {
         apiFetch<WarningGroup[]>("/inventory/validation-warnings"),
       ]);
       setHealth(healthResult);
+      setSelectedDarazChannelId((current) =>
+        current &&
+        healthResult.daraz?.channels.some((channel) => channel.id === current)
+          ? current
+          : (healthResult.daraz?.channels[0]?.id ?? ""),
+      );
       setRuns(runResult);
       setDarazRuns(darazRunResult);
       setWarnings(warningResult);
@@ -112,6 +119,11 @@ export default function IntegrationPage() {
     (sum, group) => sum + group.warnings.length,
     0,
   );
+  const darazChannels = health?.daraz?.channels ?? [];
+  const selectedDarazChannel =
+    darazChannels.find((channel) => channel.id === selectedDarazChannelId) ??
+    darazChannels[0] ??
+    null;
 
   return (
     <div className="space-y-6">
@@ -322,7 +334,10 @@ export default function IntegrationPage() {
             {health?.daraz?.redirect_uri ?? "Loading..."}
           </p>
         </div>
-        <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        <h3 className="mt-4 text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">
+          Application credentials
+        </h3>
+        <div className="mt-2 grid gap-2 sm:grid-cols-2">
           <ConfigCheck
             label="App key"
             ok={health?.daraz?.app_key_configured ?? false}
@@ -331,15 +346,59 @@ export default function IntegrationPage() {
             label="App secret"
             ok={health?.daraz?.app_secret_configured ?? false}
           />
-          <ConfigCheck
-            label="Access token"
-            ok={health?.daraz?.access_token_configured ?? false}
-          />
-          <ConfigCheck
-            label="Refresh token"
-            ok={health?.daraz?.refresh_token_configured ?? false}
-          />
         </div>
+        {selectedDarazChannel ? (
+          <div className="mt-4 rounded-lg border border-line/60 bg-ink/40 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-white">
+                  Selected channel token readiness
+                </h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  Encrypted token presence for this channel; separate from its
+                  operational status.
+                </p>
+              </div>
+              <select
+                className="field max-w-xs"
+                aria-label="Selected Daraz channel"
+                value={selectedDarazChannel.id}
+                onChange={(event) =>
+                  setSelectedDarazChannelId(event.target.value)
+                }
+              >
+                {darazChannels.map((channel) => (
+                  <option key={channel.id} value={channel.id}>
+                    {channel.name} ({channel.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-line/60 px-3 py-2">
+              <span className="text-sm text-slate-300">Channel status</span>
+              <StatusBadge value={selectedDarazChannel.status} />
+              <span className="text-xs text-slate-500">
+                {selectedDarazChannel.active
+                  ? "Channel enabled"
+                  : "Channel disabled"}
+              </span>
+            </div>
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              <ConfigCheck
+                label="Stored access token"
+                ok={selectedDarazChannel.access_token_configured}
+              />
+              <ConfigCheck
+                label="Stored refresh token"
+                ok={selectedDarazChannel.refresh_token_configured}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="mt-4 rounded-lg border border-line/60 bg-ink/40 px-3 py-2 text-sm text-slate-400">
+            No Daraz channel is available to report stored token readiness.
+          </div>
+        )}
         {health?.daraz?.channels && health.daraz.channels.length > 0 ? (
           <div className="mt-4 grid gap-3 lg:grid-cols-2">
             {health.daraz.channels.map((channel) => (

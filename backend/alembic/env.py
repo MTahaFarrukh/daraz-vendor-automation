@@ -23,7 +23,10 @@ from app.models import (  # noqa: F401
     InventoryStockLevel,
     InventorySyncRun,
     JobRun,
+    MappingAuditLog,
+    MatchingReview,
     OrderStatusHistory,
+    ProductMapping,
     Vendor,
 )
 

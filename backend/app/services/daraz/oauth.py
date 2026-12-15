@@ -13,7 +13,7 @@ from app.core.crypto import encrypt_token
 from app.core.errors import ConfigurationError, DarazApiError, DarazOAuthError, DarazTokenError
 from app.db.locks import advisory_lock
 from app.models.daraz import DarazChannel, DarazOAuthState
-from app.models.enums import DarazChannelStatus
+from app.models.enums import DarazChannelStatus, UserRole
 from app.models.operations import AppUser
 from app.services.audit import record_audit
 from app.services.daraz.client import DarazClientAdapter
@@ -144,7 +144,6 @@ async def complete_daraz_oauth_callback(
     client: DarazClientAdapter,
     settings: Settings,
     *,
-    user: AppUser,
     code: str | None,
     state: str | None,
     ip_address: str | None = None,
@@ -161,6 +160,7 @@ async def complete_daraz_oauth_callback(
     state_hash = _hash_state(clean_state)
 
     # Atomically validate and consume the single-use OAuth state before calling Daraz.
+    actor_name: str
     async with session_factory() as session:
         state_row = await session.scalar(
             select(DarazOAuthState)
@@ -172,28 +172,31 @@ async def complete_daraz_oauth_callback(
                 session,
                 action="daraz.oauth_callback_rejected",
                 entity_type="daraz_oauth_state",
-                actor=user.username,
                 after_state={"reason": "invalid_state"},
                 ip_address=ip_address,
             )
             await session.commit()
             raise DarazOAuthError("Invalid OAuth state.", reason_code="invalid_state")
 
-        if state_row.user_id != user.id:
+        user = await session.get(AppUser, state_row.user_id)
+        if user is None or not user.active or user.role is not UserRole.ADMIN:
+            if state_row.consumed_at is None:
+                state_row.consumed_at = now
             record_audit(
                 session,
                 action="daraz.oauth_callback_rejected",
                 entity_type="daraz_oauth_state",
                 entity_id=str(state_row.id),
-                actor=user.username,
-                after_state={"reason": "state_user_mismatch"},
+                actor=user.username if user is not None else None,
+                after_state={"reason": "state_admin_unavailable"},
                 ip_address=ip_address,
             )
             await session.commit()
             raise DarazOAuthError(
-                "OAuth state does not belong to the signed-in admin.",
-                reason_code="state_user_mismatch",
+                "The admin who started authorization is no longer active.",
+                reason_code="state_admin_unavailable",
             )
+        actor_name = user.username
 
         if state_row.consumed_at is not None:
             record_audit(
@@ -201,7 +204,7 @@ async def complete_daraz_oauth_callback(
                 action="daraz.oauth_callback_rejected",
                 entity_type="daraz_oauth_state",
                 entity_id=str(state_row.id),
-                actor=user.username,
+                actor=actor_name,
                 after_state={"reason": "state_reused"},
                 ip_address=ip_address,
             )
@@ -218,7 +221,7 @@ async def complete_daraz_oauth_callback(
                 action="daraz.oauth_callback_rejected",
                 entity_type="daraz_oauth_state",
                 entity_id=str(state_row.id),
-                actor=user.username,
+                actor=actor_name,
                 after_state={"reason": "state_expired"},
                 ip_address=ip_address,
             )
@@ -228,8 +231,47 @@ async def complete_daraz_oauth_callback(
                 reason_code="state_expired",
             )
 
+        channel = await session.scalar(
+            select(DarazChannel)
+            .where(DarazChannel.code == state_row.channel_code)
+            .with_for_update()
+        )
+        if channel is None:
+            state_row.consumed_at = now
+            record_audit(
+                session,
+                action="daraz.oauth_callback_rejected",
+                entity_type="daraz_oauth_state",
+                entity_id=str(state_row.id),
+                actor=actor_name,
+                after_state={"reason": "channel_unavailable"},
+                ip_address=ip_address,
+            )
+            await session.commit()
+            raise DarazOAuthError(
+                "The inventory channel for this authorization is no longer available.",
+                reason_code="channel_unavailable",
+            )
+
+        if state_row.redirect_uri != resolved_daraz_redirect_uri(settings):
+            state_row.consumed_at = now
+            record_audit(
+                session,
+                action="daraz.oauth_callback_rejected",
+                entity_type="daraz_oauth_state",
+                entity_id=str(state_row.id),
+                actor=actor_name,
+                after_state={"reason": "redirect_uri_mismatch"},
+                ip_address=ip_address,
+            )
+            await session.commit()
+            raise DarazOAuthError(
+                "OAuth redirect configuration changed. Start authorization again.",
+                reason_code="redirect_uri_mismatch",
+            )
+
         state_row.consumed_at = now
-        channel_code = state_row.channel_code
+        channel_code = channel.code
         await session.commit()
 
     try:
@@ -240,7 +282,7 @@ async def complete_daraz_oauth_callback(
                 session,
                 action="daraz.oauth_exchange_failed",
                 entity_type="daraz_channel",
-                actor=user.username,
+                actor=actor_name,
                 after_state={"channel_code": channel_code, "reason": "token_exchange_failed"},
                 ip_address=ip_address,
             )
@@ -267,7 +309,10 @@ async def complete_daraz_oauth_callback(
             select(DarazChannel).where(DarazChannel.code == channel_code)
         )
         if channel is None:
-            channel = await ensure_daraz_channel(session, settings)
+            raise DarazOAuthError(
+                "The inventory channel for this authorization is no longer available.",
+                reason_code="channel_unavailable",
+            )
 
         async with advisory_lock(session, f"daraz_token_refresh:{channel.id}") as acquired:
             if not acquired:
@@ -296,7 +341,7 @@ async def complete_daraz_oauth_callback(
                 action="daraz.oauth_authorized",
                 entity_type="daraz_channel",
                 entity_id=str(channel.id),
-                actor=user.username,
+                actor=actor_name,
                 after_state={
                     "channel_code": channel.code,
                     "status": channel.status.value,

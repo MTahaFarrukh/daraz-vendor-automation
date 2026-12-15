@@ -69,3 +69,13 @@ class DarazOAuthError(ApplicationError):
     def __init__(self, message: str, *, reason_code: str = "oauth_failed") -> None:
         super().__init__(message)
         self.reason_code = reason_code
+
+
+class ConflictError(ApplicationError):
+    code = "conflict"
+    status_code = 409
+
+
+class ValidationError(ApplicationError):
+    code = "validation_error"
+    status_code = 422

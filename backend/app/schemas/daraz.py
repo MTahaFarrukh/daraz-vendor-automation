@@ -20,6 +20,8 @@ class DarazOrderItemOut(BaseModel):
     color_family_raw: str | None
     color_family_normalized: str | None
     color_extraction_status: str
+    match_status: str
+    matched_mapping_id: UUID | None = None
     qty: int
     unit_price: Decimal | None
     paid_price: Decimal | None
@@ -118,6 +120,8 @@ class DarazChannelHealthOut(BaseModel):
     shop_id: str | None
     seller_id: str | None = None
     has_refresh_token: bool = False
+    access_token_configured: bool = False
+    refresh_token_configured: bool = False
     status: str
     active: bool
     token_expires_at: datetime | None

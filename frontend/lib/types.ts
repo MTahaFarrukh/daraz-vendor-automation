@@ -136,6 +136,8 @@ export type DarazChannelHealth = {
   shop_id: string | null;
   seller_id: string | null;
   has_refresh_token: boolean;
+  access_token_configured: boolean;
+  refresh_token_configured: boolean;
   status: string;
   active: boolean;
   token_expires_at: string | null;
@@ -190,6 +192,8 @@ export type DarazOrderItem = {
   color_family_raw: string | null;
   color_family_normalized: string | null;
   color_extraction_status: string;
+  match_status: string;
+  matched_mapping_id: string | null;
   qty: number;
   unit_price: string | null;
   paid_price: string | null;
@@ -266,6 +270,117 @@ export type DarazSyncRun = {
   error_summary: string | null;
   started_at: string;
   finished_at: string | null;
+};
+
+export type MatchingCandidate = {
+  inventory_item_id: string;
+  source_id: string;
+  source_key: string | null;
+  source_name: string | null;
+  name: string;
+  variation_text_raw: string | null;
+  color_values_raw: string[];
+  color_values_normalized: string[];
+  identity_status: string;
+  duplicate_inventory_identity: boolean;
+  owner_code: string | null;
+  owner_name: string | null;
+  purchase_rate: string | null;
+  available_stock: number;
+  stock_sufficient: boolean;
+  payable_eligible: boolean;
+  prior_source_decisions: number;
+  confidence: number;
+  confidence_breakdown: Record<string, unknown>;
+};
+
+export type MatchingReview = {
+  id: string;
+  order_item_id: string;
+  order_id: string;
+  platform_order_id: string;
+  channel_id: string;
+  title: string;
+  requested_quantity: number;
+  seller_sku: string | null;
+  variation_key: string | null;
+  color_family_raw: string | null;
+  color_family_normalized: string | null;
+  color_extraction_status: string;
+  match_status: string;
+  reason: string;
+  status: string;
+  candidates: MatchingCandidate[];
+  resolution_mapping_id: string | null;
+  resolved_by: string | null;
+  resolution_notes: string | null;
+  created_at: string;
+  resolved_at: string | null;
+};
+
+export type MatchingReviewList = {
+  items: MatchingReview[];
+  total: number;
+};
+
+export type ProductMapping = {
+  id: string;
+  channel_id: string;
+  identity_key: string;
+  daraz_title: string;
+  title_normalized: string;
+  daraz_sku: string | null;
+  color_family_raw: string;
+  color_family_normalized: string;
+  variation_key: string;
+  variation_label: string | null;
+  inventory_item_id: string;
+  inventory_item_name: string | null;
+  inventory_source_id: string;
+  owner_id: string | null;
+  is_personal: boolean;
+  inventory_color_raw: string | null;
+  inventory_color_normalized: string | null;
+  color_match_mode: string;
+  keywords: string[];
+  aliases: string[];
+  confidence: string;
+  confidence_breakdown: Record<string, unknown>;
+  source: string;
+  status: string;
+  version: number;
+  supersedes_id: string | null;
+  superseded_by_id: string | null;
+  created_by: string;
+  confirmed_by: string | null;
+  confirmed_at: string | null;
+  last_used_at: string | null;
+  use_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ProductMappingList = {
+  items: ProductMapping[];
+  total: number;
+};
+
+export type MappingAuditLog = {
+  id: string;
+  mapping_id: string;
+  action: string;
+  actor_type: string;
+  actor_id: string;
+  before_state: Record<string, unknown> | null;
+  after_state: Record<string, unknown> | null;
+  reason: string | null;
+  created_at: string;
+};
+
+export type EvaluateMatchingResult = {
+  evaluated: number;
+  matched: number;
+  needs_review: number;
 };
 
 export type ApiErrorBody = {

@@ -121,15 +121,11 @@ class InventoryItem(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     @property
     def rate_available(self) -> bool:
-        return self.purchase_rate is not None
+        return self.purchase_rate is not None and self.purchase_rate > 0
 
     @property
     def payable_eligible(self) -> bool:
-        return (
-            self.active
-            and self.identity_status is IdentityStatus.NORMAL
-            and self.purchase_rate is not None
-        )
+        return self.active and self.identity_status is IdentityStatus.NORMAL and self.rate_available
 
 
 class InventoryStockLevel(UUIDPrimaryKeyMixin, Base):

@@ -108,6 +108,8 @@ def _order_detail(order: DarazOrder) -> DarazOrderDetailOut:
                 color_family_raw=item.color_family_raw,
                 color_family_normalized=item.color_family_normalized,
                 color_extraction_status=item.color_extraction_status.value,
+                match_status=item.match_status.value,
+                matched_mapping_id=item.matched_mapping_id,
                 qty=item.qty,
                 unit_price=item.unit_price,
                 paid_price=item.paid_price,

@@ -67,6 +67,23 @@ def test_strict_color_family_extraction_cases() -> None:
     assert ambiguous.variation_payload["color_family_candidates"] == ["Red", "Blue"]
 
 
+def test_conflicting_non_color_variations_are_not_collapsed_to_first_value() -> None:
+    extracted = extract_variation_and_color(
+        {
+            "name": "Cotton Shirt",
+            "variation": "Color Family: Blue; Size: M; size: L",
+        }
+    )
+
+    assert extracted.color_extraction_status is ColorExtractionStatus.PRESENT
+    assert extracted.color_family_raw == "Blue"
+    assert extracted.variation_key == "Color Family=blue;Size=__ambiguous__"
+    assert extracted.variation_payload is not None
+    assert extracted.variation_payload["variation_conflicts"] == [
+        {"name": "Size", "values": ["M", "L"]}
+    ]
+
+
 def test_recursive_pii_redaction_and_location_extraction() -> None:
     raw_order = {
         "order_id": "999",

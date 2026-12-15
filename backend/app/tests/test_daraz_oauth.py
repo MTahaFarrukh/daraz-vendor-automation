@@ -1,6 +1,7 @@
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlparse
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -8,6 +9,7 @@ from pydantic import SecretStr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.api.v1.integrations import _channel_health_out
 from app.core.config import Settings
 from app.core.crypto import decrypt_token
 from app.core.errors import DarazTokenError
@@ -16,13 +18,50 @@ from app.core.security import hash_password
 from app.db.session import dispose_engine, get_session
 from app.main import app
 from app.models.daraz import DarazChannel, DarazOAuthState
-from app.models.enums import UserRole
+from app.models.enums import DarazChannelStatus, UserRole
 from app.models.operations import AppUser, AuditLog
 from app.services.daraz.client import HttpDarazClient
 from app.services.daraz.signing import sign_daraz_request
 from app.services.daraz.tokens import refresh_channel_token
 
 ADMIN_PASSWORD = "OAuthTestPassword!2026"
+
+
+def test_channel_health_token_readiness_uses_non_empty_encrypted_fields() -> None:
+    empty_channel = DarazChannel(
+        id=uuid4(),
+        code="empty-readiness-test",
+        name="Empty Readiness Test",
+        region="pk",
+        base_url="https://api.daraz.pk",
+        status=DarazChannelStatus.ACTIVE,
+        active=True,
+        access_token_enc=None,
+        refresh_token_enc=b"",
+    )
+    empty_health = _channel_health_out(empty_channel, None)
+    assert empty_health.access_token_configured is False
+    assert empty_health.refresh_token_configured is False
+
+    channel = DarazChannel(
+        id=uuid4(),
+        code="readiness-test",
+        name="Readiness Test",
+        region="pk",
+        base_url="https://api.daraz.pk",
+        status=DarazChannelStatus.ACTIVE,
+        active=True,
+        access_token_enc=b"encrypted-access",
+        refresh_token_enc=b"",
+    )
+
+    health = _channel_health_out(channel, None)
+
+    assert health.access_token_configured is True
+    assert health.refresh_token_configured is False
+    assert health.has_refresh_token is False
+    assert not hasattr(health, "access_token_enc")
+    assert not hasattr(health, "refresh_token_enc")
 
 
 @pytest.fixture()
@@ -107,9 +146,14 @@ async def test_oauth_start_callback_replay_expiry_and_encryption(
     session_factory: async_sessionmaker[AsyncSession],
     test_settings: Settings,
 ) -> None:
-    # Admin restriction on both routes
+    # Starting authorization remains admin-only; callbacks are state-authenticated.
     assert (await oauth_client.post("/api/v1/integrations/daraz/oauth/start")).status_code == 401
-    assert (await oauth_client.get("/api/v1/integrations/daraz/oauth/callback")).status_code == 401
+    unauth_callback = await oauth_client.get(
+        "/api/v1/integrations/daraz/oauth/callback?code=c1&state=wrong-state",
+        headers={"Accept": "application/json"},
+    )
+    assert unauth_callback.status_code == 400
+    assert unauth_callback.json()["error"]["code"] != "authentication_error"
 
     await _seed_and_login(oauth_client, session_factory)
 
@@ -132,8 +176,9 @@ async def test_oauth_start_callback_replay_expiry_and_encryption(
     assert not raw_state.startswith("oauth2:")
     assert qs["response_type"] == ["code"]
     assert qs["redirect_uri"] == [start_data["redirect_uri"]]
+    oauth_client.cookies.clear()
 
-    # Invalid state rejected
+    # Invalid state rejected without an admin session cookie.
     bad_state = await oauth_client.get(
         "/api/v1/integrations/daraz/oauth/callback?code=c1&state=wrong-state",
         headers={"Accept": "application/json"},
@@ -160,6 +205,8 @@ async def test_oauth_start_callback_replay_expiry_and_encryption(
     assert cb_json["status"] == "authorized"
     assert cb_json["channel"]["seller_id"] == "fixture-seller-1"
     assert cb_json["channel"]["has_refresh_token"] is True
+    assert cb_json["channel"]["access_token_configured"] is True
+    assert cb_json["channel"]["refresh_token_configured"] is True
     assert "oauth-access-" not in cb_resp.text
     assert "oauth-refresh-" not in cb_resp.text
 
@@ -184,7 +231,7 @@ async def test_oauth_start_callback_replay_expiry_and_encryption(
         assert "daraz.oauth_callback_rejected" in audit_actions
 
 
-async def test_oauth_expired_and_cross_user_state_rejected(
+async def test_oauth_expired_state_rejected_without_session(
     oauth_client: httpx.AsyncClient,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -203,25 +250,47 @@ async def test_oauth_expired_and_cross_user_state_rejected(
         state_row.expires_at = datetime.now(UTC) - timedelta(minutes=1)
         await session.commit()
 
+    oauth_client.cookies.clear()
     expired = await oauth_client.get(
         f"/api/v1/integrations/daraz/oauth/callback?code=c1&state={raw_state}",
         headers={"Accept": "application/json"},
     )
     assert expired.status_code == 400
+    assert expired.json()["error"]["message"] == ("OAuth state expired. Start authorization again.")
 
-    # New state owned by admin-one, callback attempted by admin-two
-    start_2 = await oauth_client.post(
+
+async def test_oauth_callback_rejects_state_with_unavailable_channel(
+    oauth_client: httpx.AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    await _seed_and_login(oauth_client, session_factory)
+    start_resp = await oauth_client.post(
         "/api/v1/integrations/daraz/oauth/start",
         headers={"Origin": "http://localhost:3000"},
     )
-    state_2 = parse_qs(urlparse(start_2.json()["authorize_url"]).query)["state"][0]
+    assert start_resp.status_code == 200
+    raw_state = parse_qs(urlparse(start_resp.json()["authorize_url"]).query)["state"][0]
 
-    await _seed_and_login(oauth_client, session_factory, username="admin-two")
-    cross_user = await oauth_client.get(
-        f"/api/v1/integrations/daraz/oauth/callback?code=c2&state={state_2}",
+    async with session_factory() as session:
+        state_row = await session.scalar(select(DarazOAuthState))
+        assert state_row is not None
+        state_row.channel_code = "removed-channel"
+        await session.commit()
+
+    oauth_client.cookies.clear()
+    callback = await oauth_client.get(
+        f"/api/v1/integrations/daraz/oauth/callback?code=c2&state={raw_state}",
         headers={"Accept": "application/json"},
     )
-    assert cross_user.status_code == 400
+    assert callback.status_code == 400
+    assert callback.json()["error"]["message"] == (
+        "The inventory channel for this authorization is no longer available."
+    )
+
+    async with session_factory() as session:
+        original_channel = await session.scalar(select(DarazChannel))
+        assert original_channel is not None
+        assert original_channel.access_token_enc is None
 
 
 async def test_refresh_never_overwrites_valid_refresh_token_on_incomplete_response(

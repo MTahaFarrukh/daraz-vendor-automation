@@ -13,6 +13,7 @@ import type {
   IntegrationHealth,
   InventoryItemList,
   InventorySource,
+  MatchingReviewList,
   SyncRun,
   WarningGroup,
 } from "@/lib/types";
@@ -24,6 +25,7 @@ export default function OverviewPage() {
   const [runs, setRuns] = useState<SyncRun[]>([]);
   const [totalItems, setTotalItems] = useState(0);
   const [totalOrders, setTotalOrders] = useState(0);
+  const [openReviews, setOpenReviews] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -38,6 +40,7 @@ export default function OverviewPage() {
         itemResult,
         orderResult,
         runResult,
+        reviewResult,
       ] = await Promise.all([
         apiFetch<IntegrationHealth>("/integrations/health"),
         apiFetch<InventorySource[]>("/inventory/sources"),
@@ -45,6 +48,7 @@ export default function OverviewPage() {
         apiFetch<InventoryItemList>("/inventory/items?limit=1"),
         apiFetch<DarazOrderList>("/orders?limit=1"),
         apiFetch<SyncRun[]>("/integrations/sync-runs?limit=6"),
+        apiFetch<MatchingReviewList>("/matching/reviews?status=open&limit=1"),
       ]);
       setHealth(healthResult);
       setSources(sourceResult);
@@ -52,6 +56,7 @@ export default function OverviewPage() {
       setTotalItems(itemResult.total);
       setTotalOrders(orderResult.total);
       setRuns(runResult);
+      setOpenReviews(reviewResult.total);
     } catch (caught) {
       setError(
         caught instanceof ApiError
@@ -119,6 +124,13 @@ export default function OverviewPage() {
           value={loading ? "—" : health?.sheets_mode ?? "unknown"}
           hint={health?.ready ? "Adapter configuration ready" : "Configuration needs attention"}
         />
+        <Link href="/matching/review" className="block">
+          <MetricCard
+            label="Matching reviews"
+            value={loading ? "—" : openReviews}
+            hint="Open Color Family & variation reviews"
+          />
+        </Link>
       </div>
 
       <section className="grid gap-4 lg:grid-cols-2">

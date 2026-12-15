@@ -27,6 +27,7 @@ from app.models.enums import (
     DarazChannelStatus,
     NormalizedOrderStatus,
     OrderIngestSource,
+    OrderItemMatchStatus,
     SyncRunStatus,
 )
 
@@ -156,6 +157,14 @@ class DarazOrderItem(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     unit_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     paid_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     item_status: Mapped[str | None] = mapped_column(String(80))
+    match_status: Mapped[OrderItemMatchStatus] = mapped_column(
+        enum_type(OrderItemMatchStatus, "order_item_match_status"),
+        nullable=False,
+        default=OrderItemMatchStatus.UNMATCHED,
+    )
+    matched_mapping_id: Mapped[UUID | None] = mapped_column(
+        UuidType, ForeignKey("product_mappings.id", ondelete="SET NULL")
+    )
     raw_payload: Mapped[dict[str, Any]] = mapped_column(JsonType, nullable=False, default=dict)
 
     order: Mapped["DarazOrder"] = relationship(back_populates="items")

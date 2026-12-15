@@ -54,7 +54,9 @@ def _channel_health_out(
         base_url=channel.base_url,
         shop_id=channel.shop_id,
         seller_id=channel.seller_id,
-        has_refresh_token=channel.refresh_token_enc is not None,
+        has_refresh_token=bool(channel.refresh_token_enc),
+        access_token_configured=bool(channel.access_token_enc),
+        refresh_token_configured=bool(channel.refresh_token_enc),
         status=channel.status.value,
         active=channel.active,
         token_expires_at=channel.token_expires_at,
@@ -157,7 +159,6 @@ async def daraz_oauth_start(
 )
 async def daraz_oauth_callback(
     request: Request,
-    user: Annotated[AppUser, Depends(require_admin)],
     settings: Annotated[Settings, Depends(get_settings)],
     code: str | None = Query(default=None),
     state: str | None = Query(default=None),
@@ -171,7 +172,6 @@ async def daraz_oauth_callback(
             get_session_factory(),
             build_daraz_client(settings),
             settings,
-            user=user,
             code=code,
             state=state,
             ip_address=_client_ip(request),

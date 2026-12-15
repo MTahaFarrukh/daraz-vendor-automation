@@ -10,6 +10,8 @@ import type { User } from "@/lib/types";
 const navigation = [
   { href: "/", label: "Overview" },
   { href: "/orders", label: "Orders" },
+  { href: "/matching/review", label: "Matching Review" },
+  { href: "/matching/mappings", label: "Mappings" },
   { href: "/inventory", label: "Inventory" },
   { href: "/integration", label: "Integration" },
 ];
