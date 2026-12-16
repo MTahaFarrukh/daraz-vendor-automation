@@ -228,7 +228,7 @@ class HttpDarazClient:
     ) -> dict[str, Any]:
         business: dict[str, Any] = {
             "status": status,
-            "limit": limit,
+            "limt": limit,
             "offset": offset,
             "sort_by": sort_by,
             "sort_direction": sort_direction,

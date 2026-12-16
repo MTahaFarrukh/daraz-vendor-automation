@@ -14,7 +14,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from app.core.config import Settings
-from app.core.errors import ApplicationError, ConfigurationError, DarazTokenError, NotFoundError
+from app.core.errors import (
+    ApplicationError,
+    ConfigurationError,
+    DarazTokenError,
+    NotFoundError,
+    ValidationError,
+)
 from app.core.logging import redact_value
 from app.db.locks import advisory_lock
 from app.models.daraz import (
@@ -31,14 +37,17 @@ from app.models.enums import (
     OrderIngestSource,
     SyncRunStatus,
 )
+from app.models.inventory import InventoryItem
 from app.models.operations import JobRun
 from app.services.audit import record_audit
 from app.services.daraz.client import DarazClientAdapter
 from app.services.daraz.normalize import (
-    NON_TERMINAL_ORDER_STATUSES,
     extract_shipping_location,
     extract_status_list,
     extract_variation_and_color,
+    get_order_sync_allowed_statuses,
+    get_order_sync_api_filters,
+    is_order_sync_status_allowed,
     normalize_order_status,
     parse_decimal,
     parse_positive_qty,
@@ -51,7 +60,7 @@ from app.services.daraz.tokens import (
     resolve_access_token,
     token_expires_soon,
 )
-from app.services.matching.service import evaluate_order_item
+from app.services.matching.service import _load_active_inventory_items, evaluate_order_item
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +71,6 @@ PAGE_SIZE = 100
 MAX_OFFSET = 5000
 MAX_COUNT_BEFORE_SPLIT = 4500
 ITEMS_BATCH_SIZE = 50
-RECONCILE_STATUSES = ("ready_to_ship", "pending", "packed")
 RECONCILE_MAX_PAGES_PER_STATUS = 5
 RECONCILE_LOCAL_BATCH_LIMIT = 100
 
@@ -190,6 +198,12 @@ class DarazOrderSyncService:
             )
             if existing is None:
                 raise NotFoundError("Order not found")
+            existing_statuses = existing.platform_statuses or [existing.platform_status]
+            if not is_order_sync_status_allowed(
+                {"statuses": existing_statuses},
+                whitelist_statuses_enabled=self._settings.daraz_whitelist_statuses_enabled,
+            ):
+                raise ValidationError("Order status is not enabled for reprocessing.")
             channel_id = existing.channel_id
             platform_order_id = existing.platform_order_id
             before_status = existing.platform_status
@@ -201,6 +215,11 @@ class DarazOrderSyncService:
         raw_order = order_resp.get("data")
         if not isinstance(raw_order, dict):
             raise ConfigurationError("Daraz returned an invalid single-order payload")
+        if not is_order_sync_status_allowed(
+            raw_order,
+            whitelist_statuses_enabled=self._settings.daraz_whitelist_statuses_enabled,
+        ):
+            raise ValidationError("Order status is not enabled for reprocessing.")
         items_resp = await self._call_with_token_retry(
             channel_id,
             lambda token: self._client.get_order_items(
@@ -213,6 +232,7 @@ class DarazOrderSyncService:
             now = datetime.now(UTC)
             warnings: list[dict[str, Any]] = []
             counters = _RunCounters()
+            inventory_snapshot = await _load_active_inventory_items(session)
             await self._upsert_order_bundle(
                 session=session,
                 channel_id=channel_id,
@@ -222,6 +242,7 @@ class DarazOrderSyncService:
                 now=now,
                 warnings=warnings,
                 counters=counters,
+                inventory_items=inventory_snapshot,
             )
             refreshed = await session.scalar(
                 select(DarazOrder)
@@ -500,7 +521,10 @@ class DarazOrderSyncService:
             # 1. Remote sweep for older non-terminal orders (especially ready_to_ship)
             # whose updated_at did not advance into update_after polling windows.
             seen_remote_ids: set[str] = set()
-            for daraz_status in RECONCILE_STATUSES:
+            reconcile_statuses = get_order_sync_api_filters(
+                whitelist_statuses_enabled=self._settings.daraz_whitelist_statuses_enabled
+            )
+            for daraz_status in reconcile_statuses:
                 offset = 0
                 for _page in range(RECONCILE_MAX_PAGES_PER_STATUS):
                     _set_sync_stage("fetch")
@@ -542,8 +566,7 @@ class DarazOrderSyncService:
                         break
                     offset += PAGE_SIZE
 
-            # 2. Refresh oldest local non-terminal orders so terminal transitions
-            # missed by polling windows are captured cleanly.
+            # 2. Refresh stale local allowed-status orders that the remote sweep omitted.
             _set_sync_stage("load")
             async with self._session_factory() as session:
                 stale_open_ids = (
@@ -551,7 +574,11 @@ class DarazOrderSyncService:
                         select(DarazOrder.platform_order_id)
                         .where(
                             DarazOrder.channel_id == channel_id,
-                            DarazOrder.normalized_status.in_(NON_TERMINAL_ORDER_STATUSES),
+                            DarazOrder.normalized_status.in_(
+                                get_order_sync_allowed_statuses(
+                                    whitelist_statuses_enabled=self._settings.daraz_whitelist_statuses_enabled
+                                )
+                            ),
                         )
                         .order_by(DarazOrder.last_synced_at.asc())
                         .limit(RECONCILE_LOCAL_BATCH_LIMIT)
@@ -701,6 +728,40 @@ class DarazOrderSyncService:
         warnings: list[dict[str, Any]],
         depth: int = 0,
     ) -> datetime | None:
+        seen_ids: set[str] = set()
+        max_updated: datetime | None = None
+        for status_filter in get_order_sync_api_filters(
+            whitelist_statuses_enabled=self._settings.daraz_whitelist_statuses_enabled
+        ):
+            status_max = await self._fetch_and_persist_status_window(
+                channel_id=channel_id,
+                query_mode=query_mode,
+                window_start=window_start,
+                window_end=window_end,
+                ingest_source=ingest_source,
+                counters=counters,
+                warnings=warnings,
+                status_filter=status_filter,
+                seen_ids=seen_ids,
+                depth=depth,
+            )
+            max_updated = _max_dt(max_updated, status_max)
+        return max_updated
+
+    async def _fetch_and_persist_status_window(
+        self,
+        *,
+        channel_id: UUID,
+        query_mode: str,
+        window_start: datetime,
+        window_end: datetime,
+        ingest_source: OrderIngestSource,
+        counters: "_RunCounters",
+        warnings: list[dict[str, Any]],
+        status_filter: str,
+        seen_ids: set[str],
+        depth: int,
+    ) -> datetime | None:
         sort_by = "updated_at" if query_mode == "update_after" else "created_at"
         _set_sync_stage("fetch")
         first_resp = await self._call_orders_window(
@@ -710,6 +771,7 @@ class DarazOrderSyncService:
             window_end=window_end,
             offset=0,
             sort_by=sort_by,
+            status_filter=status_filter,
         )
         _set_sync_stage("parse")
         total_reported = _extract_count_total(first_resp)
@@ -721,7 +783,7 @@ class DarazOrderSyncService:
             and depth < 8
         ):
             mid = window_start + (window_end - window_start) / 2
-            left_max = await self._fetch_and_persist_window(
+            left_max = await self._fetch_and_persist_status_window(
                 channel_id=channel_id,
                 query_mode=query_mode,
                 window_start=window_start,
@@ -729,9 +791,11 @@ class DarazOrderSyncService:
                 ingest_source=ingest_source,
                 counters=counters,
                 warnings=warnings,
+                status_filter=status_filter,
+                seen_ids=seen_ids,
                 depth=depth + 1,
             )
-            right_max = await self._fetch_and_persist_window(
+            right_max = await self._fetch_and_persist_status_window(
                 channel_id=channel_id,
                 query_mode=query_mode,
                 window_start=mid,
@@ -739,11 +803,12 @@ class DarazOrderSyncService:
                 ingest_source=ingest_source,
                 counters=counters,
                 warnings=warnings,
+                status_filter=status_filter,
+                seen_ids=seen_ids,
                 depth=depth + 1,
             )
             return _max_dt(left_max, right_max)
 
-        seen_ids: set[str] = set()
         max_updated: datetime | None = None
         offset = 0
         resp = first_resp
@@ -764,9 +829,13 @@ class DarazOrderSyncService:
                 if oid in seen_ids:
                     continue
                 seen_ids.add(oid)
-                unique_page_orders.append(order)
                 updated_dt = parse_utc_datetime(order.get("updated_at") or order.get("created_at"))
                 max_updated = _max_dt(max_updated, updated_dt)
+                if is_order_sync_status_allowed(
+                    order,
+                    whitelist_statuses_enabled=self._settings.daraz_whitelist_statuses_enabled,
+                ):
+                    unique_page_orders.append(order)
 
             if unique_page_orders:
                 await self._persist_orders_page(
@@ -796,6 +865,7 @@ class DarazOrderSyncService:
                 window_end=window_end,
                 offset=offset,
                 sort_by=sort_by,
+                status_filter=status_filter,
             )
 
         return max_updated
@@ -809,6 +879,7 @@ class DarazOrderSyncService:
         window_end: datetime,
         offset: int,
         sort_by: str,
+        status_filter: str,
     ) -> dict[str, Any]:
         _set_sync_stage("fetch")
         start_iso = window_start.replace(microsecond=0).isoformat()
@@ -820,7 +891,7 @@ class DarazOrderSyncService:
                     access_token=token,
                     update_after=start_iso,
                     update_before=end_iso,
-                    status="all",
+                    status=status_filter,
                     limit=PAGE_SIZE,
                     offset=offset,
                     sort_by=sort_by,
@@ -833,7 +904,7 @@ class DarazOrderSyncService:
                 access_token=token,
                 created_after=start_iso,
                 created_before=end_iso,
-                status="all",
+                status=status_filter,
                 limit=PAGE_SIZE,
                 offset=offset,
                 sort_by=sort_by,
@@ -851,11 +922,23 @@ class DarazOrderSyncService:
         counters: "_RunCounters",
         warnings: list[dict[str, Any]],
     ) -> None:
+        orders = [
+            order
+            for order in orders
+            if is_order_sync_status_allowed(
+                order,
+                whitelist_statuses_enabled=self._settings.daraz_whitelist_statuses_enabled,
+            )
+        ]
+        if not orders:
+            return
+
         order_ids = [str(order["order_id"]) for order in orders]
         _set_sync_stage("fetch")
         items_by_order = await self._fetch_items_for_orders(channel_id, order_ids)
         _set_sync_stage("upsert")
         async with self._session_factory() as session:
+            inventory_snapshot = await _load_active_inventory_items(session)
             for order in orders:
                 oid = str(order["order_id"])
                 counters.orders_fetched += 1
@@ -868,6 +951,7 @@ class DarazOrderSyncService:
                     now=now,
                     warnings=warnings,
                     counters=counters,
+                    inventory_items=inventory_snapshot,
                 )
             _set_sync_stage("commit")
             await session.commit()
@@ -939,8 +1023,14 @@ class DarazOrderSyncService:
         now: datetime,
         warnings: list[dict[str, Any]],
         counters: "_RunCounters",
+        inventory_items: list[InventoryItem],
     ) -> None:
         _set_sync_stage("parse")
+        if not is_order_sync_status_allowed(
+            raw_order,
+            whitelist_statuses_enabled=self._settings.daraz_whitelist_statuses_enabled,
+        ):
+            raise ValidationError("Order status is not enabled for ingestion.")
         platform_order_id = str(raw_order.get("order_id") or "").strip()
         statuses = extract_status_list(raw_order)
         platform_status = ",".join(statuses)[:120] if statuses else "unknown"
@@ -1134,7 +1224,7 @@ class DarazOrderSyncService:
                 item_row.raw_payload = sanitized_item if isinstance(sanitized_item, dict) else {}
             await session.flush()
             _set_sync_stage("matching")
-            await evaluate_order_item(session, item_row)
+            await evaluate_order_item(session, item_row, inventory_items=inventory_items)
             counters.items_upserted += 1
             _set_sync_stage("upsert")
 

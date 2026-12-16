@@ -24,7 +24,7 @@
     {
       "order_id": "200001002",
       "order_number": "200001002",
-      "statuses": ["pending"],
+      "statuses": ["ready_to_ship"],
       "created_at": "2026-12-10T14:00:00+05:00",
       "updated_at": "2026-12-10T14:05:00+05:00",
       "price": "850.00",

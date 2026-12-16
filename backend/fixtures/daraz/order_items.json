@@ -27,7 +27,7 @@
         "quantity": 1,
         "item_price": "450.00",
         "paid_price": "450.00",
-        "status": "pending"
+        "status": "ready_to_ship"
       },
       {
         "order_item_id": "300002002",
@@ -40,7 +40,7 @@
         "quantity": 1,
         "item_price": "400.00",
         "paid_price": "400.00",
-        "status": "pending"
+        "status": "ready_to_ship"
       }
     ],
     "200001003": [

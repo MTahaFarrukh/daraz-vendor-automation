@@ -82,11 +82,13 @@ def test_token_encryption_and_key_rotation(test_settings: Settings) -> None:
 async def test_http_client_retries_429_and_503_then_succeeds() -> None:
     attempts = 0
     seen_signs: list[str] = []
+    seen_params: list[dict[str, str]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal attempts
         attempts += 1
         seen_signs.append(request.url.params["sign"])
+        seen_params.append(dict(request.url.params))
         assert request.url.path == "/rest/orders/get"
         assert request.url.params["sign_method"] == "sha256"
         assert request.url.params["app_key"] == "key-1"
@@ -107,10 +109,18 @@ async def test_http_client_retries_429_and_503_then_succeeds() -> None:
         backoff_base_seconds=0.01,
         transport=httpx.MockTransport(handler),
     )
-    resp = await client.get_orders(access_token="tok-1", created_after="2026-12-01T00:00:00+00:00")
+    resp = await client.get_orders(
+        access_token="tok-1",
+        created_after="2026-12-01T00:00:00+00:00",
+        status="ready_to_ship",
+        limit=25,
+    )
     assert attempts == 3
     assert len(seen_signs) == 3
     assert resp["data"]["orders"][0]["order_id"] == "101"
+    assert seen_params[-1]["status"] == "ready_to_ship"
+    assert seen_params[-1]["limt"] == "25"
+    assert "limit" not in seen_params[-1]
 
 
 async def test_http_client_does_not_retry_auth_or_signature_errors() -> None:

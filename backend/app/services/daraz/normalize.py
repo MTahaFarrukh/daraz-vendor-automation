@@ -47,6 +47,12 @@ _RETURNED_TOKENS = frozenset(
     {"returned", "returned_to_seller", "return", "failed", "failed_delivery", "lost", "damaged"}
 )
 
+ORDER_SYNC_STATUS_API_FILTERS = {
+    "ready_to_ship": NormalizedOrderStatus.PROCESSING,
+    "topack": NormalizedOrderStatus.PENDING,
+}
+WHITELIST_ONLY_ORDER_SYNC_STATUSES = frozenset({"topack"})
+
 NON_TERMINAL_ORDER_STATUSES = (
     NormalizedOrderStatus.PENDING,
     NormalizedOrderStatus.PROCESSING,
@@ -198,27 +204,52 @@ def _classify_status_token(token: str) -> NormalizedOrderStatus:
 
 
 def normalize_order_status(statuses: list[str]) -> NormalizedOrderStatus:
-    """Map Daraz item-status set to NormalizedOrderStatus.
-
-    When an order contains mixed active + terminal item statuses, retain active
-    status so open-order reconciliation does not drop unfulfilled items.
-    """
+    """Map a uniform Daraz status set; mixed status classes are ambiguous."""
     if not statuses:
         return NormalizedOrderStatus.UNKNOWN
     mapped = {_classify_status_token(token) for token in statuses}
-    precedence = (
-        NormalizedOrderStatus.PROCESSING,
-        NormalizedOrderStatus.PENDING,
-        NormalizedOrderStatus.SHIPPED,
-        NormalizedOrderStatus.DELIVERED,
-        NormalizedOrderStatus.RETURNED,
-        NormalizedOrderStatus.CANCELLED,
-        NormalizedOrderStatus.UNKNOWN,
+    if len(mapped) != 1:
+        return NormalizedOrderStatus.UNKNOWN
+    return next(iter(mapped))
+
+
+def get_order_sync_api_filters(*, whitelist_statuses_enabled: bool = False) -> tuple[str, ...]:
+    return tuple(
+        status
+        for status in ORDER_SYNC_STATUS_API_FILTERS
+        if whitelist_statuses_enabled or status not in WHITELIST_ONLY_ORDER_SYNC_STATUSES
     )
-    for candidate in precedence:
-        if candidate in mapped:
-            return candidate
-    return NormalizedOrderStatus.UNKNOWN
+
+
+def get_order_sync_allowed_statuses(
+    *, whitelist_statuses_enabled: bool = False
+) -> frozenset[NormalizedOrderStatus]:
+    return frozenset(
+        normalized_status
+        for api_status, normalized_status in ORDER_SYNC_STATUS_API_FILTERS.items()
+        if whitelist_statuses_enabled or api_status not in WHITELIST_ONLY_ORDER_SYNC_STATUSES
+    )
+
+
+def is_order_sync_status_allowed(
+    order: dict[str, Any],
+    *,
+    whitelist_statuses_enabled: bool = False,
+) -> bool:
+    statuses = extract_status_list(order)
+    if not statuses:
+        return False
+
+    allowed_api_statuses = frozenset(
+        get_order_sync_api_filters(whitelist_statuses_enabled=whitelist_statuses_enabled)
+    )
+    normalized_statuses = {normalize_order_status([status]) for status in statuses}
+    return (
+        len(normalized_statuses) == 1
+        and all(status.casefold() in allowed_api_statuses for status in statuses)
+        and next(iter(normalized_statuses))
+        in get_order_sync_allowed_statuses(whitelist_statuses_enabled=whitelist_statuses_enabled)
+    )
 
 
 @dataclass(frozen=True)

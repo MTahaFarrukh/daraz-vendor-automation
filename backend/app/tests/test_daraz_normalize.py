@@ -5,6 +5,8 @@ from app.models.enums import ColorExtractionStatus, NormalizedOrderStatus
 from app.services.daraz.normalize import (
     extract_shipping_location,
     extract_variation_and_color,
+    get_order_sync_api_filters,
+    is_order_sync_status_allowed,
     normalize_color_family,
     normalize_order_status,
     parse_utc_datetime,
@@ -129,13 +131,39 @@ def test_recursive_pii_redaction_and_location_extraction() -> None:
 
 def test_status_normalization_and_utc_timestamps() -> None:
     assert normalize_order_status(["ready_to_ship"]) is NormalizedOrderStatus.PROCESSING
-    assert normalize_order_status(["pending", "canceled"]) is NormalizedOrderStatus.PENDING
+    assert normalize_order_status(["pending", "canceled"]) is NormalizedOrderStatus.UNKNOWN
     assert normalize_order_status(["canceled"]) is NormalizedOrderStatus.CANCELLED
     assert normalize_order_status(["delivered"]) is NormalizedOrderStatus.DELIVERED
     assert normalize_order_status(["returned"]) is NormalizedOrderStatus.RETURNED
     assert normalize_order_status(["unexpected_new_state"]) is NormalizedOrderStatus.UNKNOWN
+    assert is_order_sync_status_allowed({"statuses": ["ready_to_ship"]})
+    assert not is_order_sync_status_allowed({"status": "pending"})
+    assert not is_order_sync_status_allowed({"status": "rts"})
+    assert not is_order_sync_status_allowed({"statuses": ["delivered"]})
+    assert not is_order_sync_status_allowed({"statuses": ["canceled"]})
+    assert not is_order_sync_status_allowed({"statuses": ["unexpected_new_state"]})
 
     dt = parse_utc_datetime("2026-12-01T10:15:00+05:00")
     assert dt is not None
     assert dt.tzinfo == UTC
     assert dt.hour == 5
+
+
+def test_order_sync_status_allowlist_fails_closed_for_mixed_and_unverified_statuses() -> None:
+    assert is_order_sync_status_allowed({"status": "ready_to_ship"})
+    assert not is_order_sync_status_allowed({"status": "shipped"})
+    assert not is_order_sync_status_allowed({"status": "delivered"})
+    assert not is_order_sync_status_allowed({"status": "cancelled"})
+    assert not is_order_sync_status_allowed({"statuses": ["ready_to_ship", "cancelled"]})
+    assert not is_order_sync_status_allowed({"status": "pending"})
+
+    assert get_order_sync_api_filters() == ("ready_to_ship",)
+    assert not is_order_sync_status_allowed({"status": "topack"})
+    assert is_order_sync_status_allowed(
+        {"status": "topack"},
+        whitelist_statuses_enabled=True,
+    )
+    assert get_order_sync_api_filters(whitelist_statuses_enabled=True) == (
+        "ready_to_ship",
+        "topack",
+    )

@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     daraz_access_token: SecretStr | None = None
     daraz_refresh_token: SecretStr | None = None
     daraz_shop_id: str | None = None
+    daraz_whitelist_statuses_enabled: bool = False
     daraz_data_mode: DarazDataMode = DarazDataMode.LIVE
     daraz_fixture_dir: Path | None = None
     order_poll_interval_seconds: int = 300

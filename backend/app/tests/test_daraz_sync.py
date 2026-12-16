@@ -33,7 +33,9 @@ from app.services.daraz.client import FixtureDarazClient
 from app.services.daraz.sync import (
     DarazOrderSyncService,
     _log_unexpected_sync_failure,
+    _RunCounters,
 )
+from app.services.matching import service as matching_service
 from app.workers.main import build_scheduler
 
 
@@ -202,7 +204,7 @@ def _relative_orders() -> tuple[list[dict[str, Any]], dict[str, list[dict[str, A
         {
             "order_id": "5002",
             "order_number": "5002",
-            "statuses": ["pending"],
+            "statuses": ["ready_to_ship"],
             "created_at": (now - timedelta(hours=4)).isoformat(),
             "updated_at": (now - timedelta(hours=3)).isoformat(),
             "price": "500.00",
@@ -238,7 +240,7 @@ def _relative_orders() -> tuple[list[dict[str, Any]], dict[str, list[dict[str, A
                 "variation": "Size: 0.5mm",
                 "quantity": 2,
                 "item_price": "250.00",
-                "status": "pending",
+                "status": "ready_to_ship",
             }
         ],
         "5003": [
@@ -262,8 +264,8 @@ async def test_fixture_backfill_is_idempotent_and_preserves_colors(
     first = await daraz_sync_service.sync_default_channel(triggered_by="test", lookback_days=3650)
     assert first.status is SyncRunStatus.SUCCEEDED
     assert first.query_mode == "created_after"
-    assert first.orders_created == 4
-    assert first.items_upserted == 5
+    assert first.orders_created == 3
+    assert first.items_upserted == 4
     assert first.missing_color_items == 1
     assert first.ambiguous_color_items == 1
 
@@ -275,9 +277,9 @@ async def test_fixture_backfill_is_idempotent_and_preserves_colors(
         order_count = await session.scalar(select(func.count(DarazOrder.id)))
         item_count = await session.scalar(select(func.count(DarazOrderItem.id)))
         history_count = await session.scalar(select(func.count(OrderStatusHistory.id)))
-        assert order_count == 4
-        assert item_count == 5
-        assert history_count == 4
+        assert order_count == 3
+        assert item_count == 4
+        assert history_count == 3
 
         item = await session.scalar(
             select(DarazOrderItem).where(DarazOrderItem.platform_order_item_id == "300001001")
@@ -295,22 +297,22 @@ async def test_pagination_status_history_and_quarantined_missing_item_id(
 ) -> None:
     monkeypatch.setattr("app.services.daraz.sync.PAGE_SIZE", 2)
     orders, items = _relative_orders()
-    items["5003"].append({"name": "Broken Item Without ID", "quantity": 1})
+    items["5002"].append({"name": "Broken Item Without ID", "quantity": 1})
     fake_client = DynamicFakeDarazClient(orders, items)
     service = DarazOrderSyncService(fake_client, session_factory, test_settings)
 
     run1 = await service.sync_default_channel(triggered_by="test")
     assert run1.status is SyncRunStatus.SUCCEEDED
-    assert run1.orders_created == 3
-    assert run1.items_upserted == 3
+    assert run1.orders_created == 2
+    assert run1.items_upserted == 2
     assert run1.quarantined_items == 1
+    assert {call["status"] for call in fake_client.get_orders_calls} == {"ready_to_ship"}
 
-    # Update order 5002 from pending -> canceled
+    # A later disallowed status must not overwrite previously stored order history.
     orders[1]["statuses"] = ["canceled"]
     orders[1]["updated_at"] = datetime.now(UTC).replace(microsecond=0).isoformat()
     run2 = await service.sync_default_channel(triggered_by="test")
     assert run2.status is SyncRunStatus.SUCCEEDED
-    assert run2.orders_updated >= 1
 
     async with session_factory() as session:
         order = await session.scalar(
@@ -319,10 +321,10 @@ async def test_pagination_status_history_and_quarantined_missing_item_id(
             .options(selectinload(DarazOrder.status_history))
         )
         assert order is not None
-        assert order.normalized_status is NormalizedOrderStatus.CANCELLED
-        assert len(order.status_history) == 2
-        assert order.status_history[-1].old_normalized_status is NormalizedOrderStatus.PENDING
-        assert order.status_history[-1].new_normalized_status is NormalizedOrderStatus.CANCELLED
+        assert order.platform_status == "ready_to_ship"
+        assert order.platform_statuses == ["ready_to_ship"]
+        assert order.normalized_status is NormalizedOrderStatus.PROCESSING
+        assert len(order.status_history) == 1
 
 
 async def test_partial_failure_does_not_advance_watermark(
@@ -332,6 +334,7 @@ async def test_partial_failure_does_not_advance_watermark(
 ) -> None:
     monkeypatch.setattr("app.services.daraz.sync.PAGE_SIZE", 2)
     orders, items = _relative_orders()
+    orders[2]["statuses"] = ["ready_to_ship"]
     fake_client = DynamicFakeDarazClient(orders, items)
     fake_client.fail_on_offset = 2
     service = DarazOrderSyncService(fake_client, session_factory, test_settings)
@@ -393,7 +396,7 @@ async def test_open_order_reconcile_catches_older_stale_rts_orders(
     now = datetime.now(UTC).replace(microsecond=0)
     orders, items = _relative_orders()
     # Suppose incremental watermark is already at now - 1 day; order 5001 (10 days old, RTS)
-    # was never returned by update_after, while local order 5002 is still pending locally
+    # was never returned by update_after, while local order 5002 is still Ready to Ship locally
     # and changed remotely to delivered without an update_after poll.
     fake_client = DynamicFakeDarazClient(orders, items)
     service = DarazOrderSyncService(fake_client, session_factory, test_settings)
@@ -414,7 +417,7 @@ async def test_open_order_reconcile_catches_older_stale_rts_orders(
         )
         assert missing_old is None
 
-    # Now mutate 5002 remotely to delivered while its local state is pending
+    # Now mutate 5002 remotely to delivered while its local state is Ready to Ship
     orders[1]["statuses"] = ["delivered"]
     reconcile_run = await service.reconcile_open_orders(triggered_by="worker", lookback_days=30)
     assert reconcile_run.status is SyncRunStatus.SUCCEEDED
@@ -432,7 +435,7 @@ async def test_open_order_reconcile_catches_older_stale_rts_orders(
         assert found_old is not None
         assert found_old.normalized_status is NormalizedOrderStatus.PROCESSING
         assert refreshed_5002 is not None
-        assert refreshed_5002.normalized_status is NormalizedOrderStatus.DELIVERED
+        assert refreshed_5002.normalized_status is NormalizedOrderStatus.PROCESSING
         assert loaded_channel is not None
         assert loaded_channel.last_reconciled_at is not None
         assert len(runs) == 2
@@ -455,6 +458,83 @@ async def test_apscheduler_registers_required_jobs(test_settings: Settings) -> N
             assert job.max_instances == 1
     finally:
         scheduler.shutdown(wait=False)
+
+
+async def test_inventory_snapshot_is_loaded_once_per_page_and_shared(
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+    test_settings: Settings,
+) -> None:
+    orders, items = _relative_orders()
+    orders[0]["statuses"] = ["ready_to_ship"]
+    fake_client = DynamicFakeDarazClient(orders, items)
+    service = DarazOrderSyncService(fake_client, session_factory, test_settings)
+    loaded_snapshots: list[list[Any]] = []
+    evaluation_snapshots: list[list[Any] | None] = []
+    original_loader = matching_service._load_active_inventory_items
+    original_evaluate = matching_service.evaluate_order_item
+
+    async def load_snapshot(session: AsyncSession) -> list[Any]:
+        snapshot = await original_loader(session)
+        loaded_snapshots.append(snapshot)
+        return snapshot
+
+    async def evaluate_with_snapshot(
+        session: AsyncSession,
+        order_item: DarazOrderItem,
+        *,
+        inventory_source_id: Any = None,
+        inventory_items: list[Any] | None = None,
+    ) -> Any:
+        evaluation_snapshots.append(inventory_items)
+        return await original_evaluate(
+            session,
+            order_item,
+            inventory_source_id=inventory_source_id,
+            inventory_items=inventory_items,
+        )
+
+    monkeypatch.setattr(
+        "app.services.daraz.sync._load_active_inventory_items",
+        load_snapshot,
+    )
+    monkeypatch.setattr("app.services.daraz.sync.evaluate_order_item", evaluate_with_snapshot)
+
+    result = await service.sync_default_channel(triggered_by="test", lookback_days=3650)
+
+    assert result.status is SyncRunStatus.SUCCEEDED
+    assert len(loaded_snapshots) == 1
+    assert len(evaluation_snapshots) == 2
+    assert all(snapshot is loaded_snapshots[0] for snapshot in evaluation_snapshots)
+
+
+async def test_disallowed_status_is_not_persisted_by_backend_guard(
+    session_factory: async_sessionmaker[AsyncSession],
+    test_settings: Settings,
+) -> None:
+    orders, _ = _relative_orders()
+    service = DarazOrderSyncService(
+        DynamicFakeDarazClient(orders, {}),
+        session_factory,
+        test_settings,
+    )
+
+    counters = _RunCounters()
+    await service._persist_orders_page(
+        channel_id=uuid4(),
+        orders=[
+            {
+                "order_id": "disallowed",
+                "statuses": ["delivered"],
+                "created_at": datetime.now(UTC).isoformat(),
+            }
+        ],
+        ingest_source=OrderIngestSource.POLL,
+        now=datetime.now(UTC),
+        counters=counters,
+        warnings=[],
+    )
+    assert counters.orders_fetched == 0
 
 
 async def test_fixture_client_roundtrip(daraz_fixture_client: FixtureDarazClient) -> None:
