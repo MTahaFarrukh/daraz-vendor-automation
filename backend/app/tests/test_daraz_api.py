@@ -68,11 +68,13 @@ async def test_orders_api_sync_filters_detail_reprocess_and_audit(
     )
     assert sync_resp.status_code == 200
     assert sync_resp.json()["status"] == "succeeded"
-    assert sync_resp.json()["orders_created"] == 4
+    # Fixture order 200001004 is "canceled": the strict Ready-to-Ship-only filter must reject it.
+    assert sync_resp.json()["orders_created"] == 3
 
     all_orders = await orders_client.get("/api/v1/orders")
     assert all_orders.status_code == 200
-    assert all_orders.json()["total"] == 4
+    assert all_orders.json()["total"] == 3
+    assert "200001004" not in {o["platform_order_id"] for o in all_orders.json()["items"]}
     first_order = all_orders.json()["items"][0]
     assert "buyer_name" not in first_order
 

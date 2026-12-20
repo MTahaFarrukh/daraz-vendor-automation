@@ -173,6 +173,7 @@ def score_candidates(
     inventory_items: list[InventoryItem],
     *,
     prior_source_decisions: dict[UUID, int] | None = None,
+    reserved_qty: dict[UUID, int] | None = None,
     limit: int = MAX_CANDIDATES,
 ) -> list[CandidateMatch]:
     """Generate ranked, explainable review candidates (never auto-confirms)."""
@@ -202,7 +203,10 @@ def score_candidates(
         )
         var_compat = variation_compatible(order_item, inv)
         is_duplicate = inv.identity_status is not IdentityStatus.NORMAL
-        available_stock = sum(level.qty for level in inv.stock_levels)
+        # Net of allocations made since the last sync (sheets cannot know about them yet).
+        available_stock = max(
+            sum(level.qty for level in inv.stock_levels) - (reserved_qty or {}).get(inv.id, 0), 0
+        )
         stock_sufficient = available_stock >= order_item.qty
         payable_eligible = inv.payable_eligible
         source_priority = SOURCE_PRIORITY_RANK.get(inv.source.key, 2)

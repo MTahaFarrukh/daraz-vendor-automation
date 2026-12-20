@@ -213,6 +213,7 @@ async def test_confirm_mapping_persists_and_auto_reuses_exact_color_only(
         inv_pink = await _make_inventory_item(
             session, source, vendor, name="Matte Back Cover", colors_raw=["Pink"]
         )
+        await _set_stock(session, inv_pink, vendor, 10)
         await _make_inventory_item(
             session, source, vendor, name="Matte Back Cover", colors_raw=["Light Pink"]
         )
@@ -283,9 +284,11 @@ async def test_mappings_are_independent_per_inventory_source(
         inv_sarlz = await _make_inventory_item(
             session, source_sarlz, vendor, name="Phone Case", colors_raw=["Black"]
         )
+        await _set_stock(session, inv_sarlz, vendor, 10)
         inv_evo_mtf = await _make_inventory_item(
             session, source_evo_mtf, vendor, name="Phone Case", colors_raw=["Black"]
         )
+        await _set_stock(session, inv_evo_mtf, vendor, 10)
         first_order = await _make_order_item(
             session,
             channel,

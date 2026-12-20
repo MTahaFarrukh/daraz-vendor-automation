@@ -23,6 +23,7 @@ class DarazOrderItemOut(BaseModel):
     match_status: str
     matched_mapping_id: UUID | None = None
     qty: int
+    allocated_qty: int = 0
     unit_price: Decimal | None
     paid_price: Decimal | None
     item_status: str | None
@@ -67,6 +68,13 @@ class DarazOrderSummaryOut(BaseModel):
     missing_color_count: int
     ambiguous_color_count: int
     color_values_raw: list[str]
+    total_qty: int = 0
+    allocated_qty: int = 0
+    first_item_title: str | None = None
+    fulfilment: str = "to_allocate"
+    fulfilment_label: str = ""
+    fulfilment_reason: str | None = None
+    fulfilment_vendors: list[dict[str, Any]] = []
 
 
 class DarazOrderDetailOut(DarazOrderSummaryOut):

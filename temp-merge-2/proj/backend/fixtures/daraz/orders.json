@@ -1,0 +1,69 @@
+{
+  "orders": [
+    {
+      "order_id": "200001001",
+      "order_number": "200001001",
+      "statuses": ["ready_to_ship"],
+      "created_at": "2026-12-01T10:15:00+05:00",
+      "updated_at": "2026-12-01T10:20:00+05:00",
+      "price": "1499.00",
+      "currency": "PKR",
+      "payment_method": "COD",
+      "customer_first_name": "Fixture",
+      "customer_last_name": "Buyer",
+      "address_shipping": {
+        "first_name": "Fixture",
+        "last_name": "Buyer",
+        "phone": "03000000001",
+        "address1": "123 Fixture Street",
+        "city": "Lahore",
+        "region": "Punjab",
+        "country": "Pakistan"
+      }
+    },
+    {
+      "order_id": "200001002",
+      "order_number": "200001002",
+      "statuses": ["ready_to_ship"],
+      "created_at": "2026-12-10T14:00:00+05:00",
+      "updated_at": "2026-12-10T14:05:00+05:00",
+      "price": "850.00",
+      "currency": "PKR",
+      "payment_method": "EASYPAISA",
+      "address_shipping": {
+        "city": "Karachi",
+        "region": "Sindh",
+        "phone": "03000000002",
+        "email": "fixture@example.invalid"
+      }
+    },
+    {
+      "order_id": "200001003",
+      "order_number": "200001003",
+      "statuses": ["ready_to_ship"],
+      "created_at": "2026-12-11T09:30:00+05:00",
+      "updated_at": "2026-12-11T11:00:00+05:00",
+      "price": "2200.00",
+      "currency": "PKR",
+      "payment_method": "COD",
+      "address_shipping": {
+        "city": "Islamabad",
+        "region": "Islamabad Capital Territory"
+      }
+    },
+    {
+      "order_id": "200001004",
+      "order_number": "200001004",
+      "statuses": ["canceled"],
+      "created_at": "2026-12-11T12:00:00+05:00",
+      "updated_at": "2026-12-12T08:00:00+05:00",
+      "price": "600.00",
+      "currency": "PKR",
+      "payment_method": "COD",
+      "address_shipping": {
+        "city": "Rawalpindi",
+        "region": "Punjab"
+      }
+    }
+  ]
+}

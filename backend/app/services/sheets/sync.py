@@ -19,6 +19,7 @@ from app.models.inventory import (
     InventorySyncRun,
 )
 from app.models.vendor import Vendor
+from app.services.finance.stock import ensure_source_baselines
 from app.services.sheets.config import SOURCE_SPECS, source_config_from_model
 from app.services.sheets.factory import resolve_spreadsheet_id
 from app.services.sheets.parser import ParsedWorkbook, ParseWarning, parse_workbook
@@ -344,6 +345,10 @@ class InventorySyncService:
 
         source.schema_signature = parsed.header_signature
         source.last_sync_run_id = run.id
+        # Baselines for brand-new pools only; never touches reservations or accepted quantities.
+        await ensure_source_baselines(
+            session, source_id=source.id, source_key=source.key, sync_started_at=run.started_at
+        )
         run.status = SyncRunStatus.SUCCEEDED
         run.finished_at = now
         run.rows_read = parsed.rows_read

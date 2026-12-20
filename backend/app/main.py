@@ -8,7 +8,20 @@ from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.v1 import auth, health, integrations, internal, inventory, mappings, matching, orders
+from app.api.v1 import (
+    auth,
+    dashboard,
+    finance,
+    health,
+    integrations,
+    internal,
+    inventory,
+    mappings,
+    matching,
+    orders,
+    sourcing,
+    stock,
+)
 from app.core.config import Settings, get_settings
 from app.core.errors import ApplicationError, RateLimitError
 from app.core.logging import configure_logging, request_id_ctx
@@ -149,6 +162,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(matching.router, prefix=app_settings.api_v1_prefix)
     app.include_router(mappings.router, prefix=app_settings.api_v1_prefix)
     app.include_router(integrations.router, prefix=app_settings.api_v1_prefix)
+    app.include_router(finance.router, prefix=app_settings.api_v1_prefix)
+    app.include_router(sourcing.router, prefix=app_settings.api_v1_prefix)
+    app.include_router(dashboard.router, prefix=app_settings.api_v1_prefix)
+    app.include_router(stock.router, prefix=app_settings.api_v1_prefix)
     app.include_router(internal.router)
 
     @app.get("/", include_in_schema=False)

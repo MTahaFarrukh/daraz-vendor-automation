@@ -1,56 +1,71 @@
 # Daraz Vendor Automation
 
-Internal, single-admin application for read-only Google Sheets inventory and,
-in later phases, Daraz order ingestion, matching, vendor accounting, and
-WhatsApp notifications.
+Internal, single-admin tool for one job: **process Daraz orders quickly, send each order to the right vendor on
+WhatsApp, and keep every vendor's hisaab (what you owe) correct automatically.**
 
-**Current implementation: Phase 0 foundations and Phase 1 read-only inventory
-only.** Daraz order access, matching, ledger, and WhatsApp pairing/sending are
-not implemented. The approved scope and business rules are in
-[`PROJECT_PLAN.md`](PROJECT_PLAN.md).
+> This project is an internal operations tool. Passing the automated tests does **not** make it production-ready:
+> the real Daraz, Google Sheets and WhatsApp integrations have not been exercised with live accounts (see
+> [Current limitations](#current-limitations)). Approved scope and business rules: [`PROJECT_PLAN.md`](PROJECT_PLAN.md).
+
+## What it does today
+
+**Orders.** Fetches Ready-to-Ship Daraz orders (To Pack stays off until Daraz whitelists the account). Each order shows
+one plain status: *Needs attention*, *To allocate*, *Waiting for vendor quote*, *Ready to send*, *Sent to vendor* or
+*Own stock*. Matching never guesses: a missing, unknown or ambiguous Color Family goes to manual review.
+
+**Allocation.** On the order page, one click per stock source (EVO, SARLZ or your own MTF stock) allocates the item.
+Nothing is allocated without your click. Stock is conservative and per owner pool; short on stock? start a sourcing
+request instead.
+
+**WhatsApp.** The order page shows the exact message for each vendor (product, exact variation, quantity, order
+number: no customer details, no prices). You press Send; it goes to the one group you chose. See
+[docs/WHATSAPP.md](docs/WHATSAPP.md).
+
+**Hisaab.** Allocating to an external vendor posts one payable (quantity x snapshotted Vendor Price). MTF (your own
+stock) never creates a payable. Payments, manual debit/credit entries and corrections are append-only and linked;
+vendor statements show running balances.
+
+**Stock.** Google Sheets are read-only input. The system keeps its own reservations and asks you to confirm what a
+sheet change means; it never silently releases or adds stock. See [docs/STOCK_RECONCILIATION.md](docs/STOCK_RECONCILIATION.md).
+
+The admin console has six areas: Dashboard, Orders, Vendor Hisaab, WhatsApp, Inventory / Stock, Settings.
 
 ## Safety boundaries
 
-- Google Sheets is read-only. The only requested OAuth scope is
-  `https://www.googleapis.com/auth/spreadsheets.readonly`.
-- No Sheets write method exists in the codebase; a test enumerates the public
-  adapter surface to enforce this.
-- The existing Daraz Multi-Store codebase, database, and configuration are not
-  imported, reused, or modified.
-- Real spreadsheet IDs and credentials are supplied at runtime and are never
-  committed.
-- Fixture mode is available for local development and tests.
-- WhatsApp connection, pairing, and message sending remain disabled in this
-  phase. The service is a health-checked shell only.
-- No deployment is performed by this repository state.
-
-See [`docs/adr/0001-read-only-sheets-boundary.md`](docs/adr/0001-read-only-sheets-boundary.md)
-for the read-only enforcement decisions.
+- Google Sheets is read-only (`spreadsheets.readonly` scope; a test enforces that no write method exists).
+- Every API route requires an admin session except login/logout, liveness and the signed Daraz OAuth redirect. A test
+  walks all registered routes to prove it.
+- No WhatsApp message is sent without an admin click bound to the exact text; dry-run is the default; the same
+  message can never be sent twice; uncertain results are never retried automatically.
+- The financial ledger is append-only and enforced in PostgreSQL (no UPDATE/DELETE/TRUNCATE); personal (MTF) stock
+  can never receive a ledger entry; allocation prices and quantities are immutable.
+- Secrets (tokens, WhatsApp session) are never returned by the API and must never be committed.
+- Nothing in this repository deploys anything.
 
 ## Architecture
 
 ```text
 Next.js admin UI (:3000)
-        |
-        | /api/* rewrite
+        |  /api/* rewrite
         v
-FastAPI API (:8000)  --->  PostgreSQL 16
-        ^                     |
-        |                     +-- inventory + sync history (Phase 1)
-        |                     +-- users, audit, jobs
+FastAPI API (:8000) ---> PostgreSQL 16 (orders, allocations, ledger, stock, audit, outbox)
+        |   ^
+        |   +-- worker: scheduled Google Sheets sync (optional)
         |
-        +-- read-only Google Sheets adapter (or fixture adapter)
-        |
-        +-- internal HMAC contract ---> WhatsApp Fastify shell (:3001)
+        +-- read-only Google Sheets adapter (or fixtures)
+        +-- Daraz Open Platform client (or fixtures)
+        +-- signed HMAC calls ---> WhatsApp service (:3001, Baileys) ---> WhatsApp Web
 ```
 
-The Python worker runs the same inventory sync service on an interval when
-`WORKER_SCHEDULER_ENABLED=true`.
+Stack: Next.js (App Router) + TypeScript + Tailwind; FastAPI + SQLAlchemy 2 + Alembic; PostgreSQL / Supabase;
+Baileys for WhatsApp (OpenWA was considered and not chosen; see [docs/WHATSAPP.md](docs/WHATSAPP.md)).
 
 ## Quick start with Docker Compose
 
-Docker was not available in the implementation environment, so the Compose
-stack has not been executed here. The local manual path below was verified.
+Docker was not available in the implementation environment, so `docker compose up` has **not been executed**. The
+compose wiring (service-name networking, loopback-only published ports, persistent WhatsApp session volume) is
+covered by static tests, and the real WhatsApp service was tested over a non-loopback network address. The local
+manual path below was exercised.
 
 ```powershell
 Copy-Item .env.example .env
@@ -118,7 +133,7 @@ npm run dev
 Open `http://127.0.0.1:3000/login`. The Next.js rewrite proxies `/api/*` to
 `API_PROXY_TARGET`, defaulting to `http://127.0.0.1:8000`.
 
-### 4. WhatsApp shell
+### 4. WhatsApp service
 
 ```powershell
 cd whatsapp-service
@@ -129,7 +144,7 @@ $env:WHATSAPP_ENABLE_CONNECTION="false"
 npm start
 ```
 
-The shell exposes `GET /health` and signed `GET /internal/health`. It does not
+The service exposes `GET /health` and signed `/internal/*` endpoints (status, pairing, groups, send). It does not
 connect to WhatsApp, pair a number, or send messages.
 
 ## Google Sheets configuration
@@ -188,7 +203,7 @@ visible.
 
 ## API summary
 
-Public/admin endpoints (cookie session, all Phase 1 reads are admin-visible):
+Public/admin endpoints (cookie session, all reads are admin-visible):
 
 - `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`
 - `GET /api/v1/inventory/items`
@@ -224,15 +239,16 @@ Frontend:
 cd frontend
 npm run lint
 npm run typecheck
+npm test
 npm run build
 ```
 
-WhatsApp shell:
+WhatsApp service:
 
 ```powershell
 cd whatsapp-service
 npm run typecheck
-npm run build
+npm test        # builds, then runs the safety-logic tests
 ```
 
 GitHub Actions runs these gates in `.github/workflows/ci.yml`, including a
@@ -250,8 +266,9 @@ All names are listed in `.env.example`. Key runtime groups:
 - Google Sheets: `SHEETS_DATA_MODE`, `SHEETS_FIXTURE_DIR`,
   `GOOGLE_SERVICE_ACCOUNT_FILE`, spreadsheet IDs, tab names
 - Worker: `WORKER_SCHEDULER_ENABLED`, `SHEETS_SYNC_INTERVAL_SECONDS`
-- WhatsApp shell: `WHATSAPP_SERVICE_URL`, `WHATSAPP_INTERNAL_TOKEN`,
-  `WHATSAPP_ENABLE_CONNECTION`, `WHATSAPP_DRY_RUN`
+- WhatsApp: `WHATSAPP_SERVICE_URL`, `WHATSAPP_INTERNAL_TOKEN`, `WHATSAPP_GROUP_JID` (optional default; the group is
+  normally chosen in the UI), `WHATSAPP_ENABLE_CONNECTION`, `WHATSAPP_DRY_RUN` (default true),
+  `WHATSAPP_ALLOW_SEND` (default false), `WHATSAPP_MAX_SENDS_PER_HOUR`
 
 Generate secrets locally, not in committed files:
 
@@ -264,19 +281,30 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```text
 backend/            FastAPI app, SQLAlchemy models, Alembic, tests, fixtures
 frontend/           Next.js admin UI
-whatsapp-service/   Fastify health shell
+whatsapp-service/   Baileys WhatsApp service (Fastify, signed internal API)
 infra/              Dockerfiles and optional Caddy config
 docs/adr/           Architecture decision records
 ```
 
-## Known limitations in this phase
+## Current limitations
 
-- Docker Compose is defined but unverified in this environment (Docker was
-  unavailable).
-- No real Google Sheets sync was executed without a service account; fixture
-  mode and the read-only adapter tests are verified.
-- No Daraz API client, matching engine, allocations, ledger, or WhatsApp
-  pairing exists yet.
-- The admin is single-role; finer-grained permissions are later-phase work.
-- API and worker share one sync service; distributed locking is not implemented
-  for multiple worker replicas.
+- **Never run against live accounts.** Daraz sync, Google Sheets and WhatsApp pairing/sending were tested with
+  fixtures, fakes and an unpaired service. Follow [docs/MANUAL_INTEGRATION_CHECKLIST.md](docs/MANUAL_INTEGRATION_CHECKLIST.md).
+- **`docker compose up` was not executed** (no Docker where this was built).
+- **WhatsApp uses an unofficial WhatsApp Web connection (Baileys).** WhatsApp may restrict or ban numbers that use
+  unofficial clients, and delivery is not guaranteed. Use a dedicated number. Session files in
+  `.whatsapp-session/` are **not encrypted**: protect that folder and never commit it.
+- Orders that leave Ready-to-Ship are never re-fetched, so cancellations and returns are entered by hand (reverse the
+  allocation; a linked credit is posted).
+- Order fulfilment status and counts are computed over the most recent 3000 orders.
+- No browser-level (end-to-end UI) tests; the UI is covered by type, lint, build and unit checks plus API-level flows.
+- Single admin role. API and worker share one sync service; there is no distributed locking for multiple workers.
+- The Daraz To Pack status is unsupported until Daraz whitelists the account.
+
+## Stock reservations and spreadsheet updates
+
+The Google Sheets are edited by hand at irregular times, so this system keeps its own reservation ledger and never
+assumes a sync includes earlier allocations. Available stock = the lower of (sheet, last confirmed) + manual
+adjustments - allocations not confirmed as already in the sheet. A spreadsheet increase is held until you confirm it,
+a decrease applies at once, and nothing is released without a recorded decision. See
+[docs/STOCK_RECONCILIATION.md](docs/STOCK_RECONCILIATION.md); the UI is under **Stock & money > Stock reconciliation**.

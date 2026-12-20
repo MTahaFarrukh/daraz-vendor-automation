@@ -27,8 +27,13 @@ from app.schemas.daraz import (
 from app.services.daraz.factory import build_daraz_client
 from app.services.daraz.normalize import normalize_color_family
 from app.services.daraz.sync import DarazOrderSyncService, DarazSyncRunResult
+from app.services.finance.allocation import allocation_summary_for_items
+from app.services.orders import fulfilment as fulfilment_service
 
 router = APIRouter(prefix="/orders", tags=["orders"])
+
+
+fulfilment_labels = fulfilment_service.LABELS
 
 
 def _sync_run_out(result: DarazSyncRunResult) -> DarazSyncRunOut:
@@ -54,7 +59,13 @@ def _sync_run_out(result: DarazSyncRunResult) -> DarazSyncRunOut:
     )
 
 
-def _order_summary(order: DarazOrder) -> DarazOrderSummaryOut:
+def _order_summary(
+    order: DarazOrder,
+    allocated: dict[UUID, int] | None = None,
+    fulfilment: dict[str, Any] | None = None,
+) -> DarazOrderSummaryOut:
+    allocated = allocated or {}
+    fulfilment = fulfilment or {"status": "to_allocate", "reason": None}
     missing_count = sum(
         1 for item in order.items if item.color_extraction_status is ColorExtractionStatus.MISSING
     )
@@ -88,11 +99,23 @@ def _order_summary(order: DarazOrder) -> DarazOrderSummaryOut:
         missing_color_count=missing_count,
         ambiguous_color_count=ambiguous_count,
         color_values_raw=colors,
+        total_qty=sum(item.qty for item in order.items),
+        allocated_qty=sum(allocated.get(item.id, 0) for item in order.items),
+        first_item_title=order.items[0].title if order.items else None,
+        fulfilment=fulfilment["status"],
+        fulfilment_label=fulfilment_labels[fulfilment["status"]],
+        fulfilment_reason=fulfilment["reason"],
+        fulfilment_vendors=fulfilment.get("vendors", []),
     )
 
 
-def _order_detail(order: DarazOrder) -> DarazOrderDetailOut:
-    summary = _order_summary(order)
+def _order_detail(
+    order: DarazOrder,
+    allocated: dict[UUID, int] | None = None,
+    fulfilment: dict[str, Any] | None = None,
+) -> DarazOrderDetailOut:
+    allocated = allocated or {}
+    summary = _order_summary(order, allocated, fulfilment)
     return DarazOrderDetailOut(
         **summary.model_dump(),
         items=[
@@ -111,6 +134,7 @@ def _order_detail(order: DarazOrder) -> DarazOrderDetailOut:
                 match_status=item.match_status.value,
                 matched_mapping_id=item.matched_mapping_id,
                 qty=item.qty,
+                allocated_qty=allocated.get(item.id, 0),
                 unit_price=item.unit_price,
                 paid_price=item.paid_price,
                 item_status=item.item_status,
@@ -142,6 +166,9 @@ async def list_orders(
     session: Annotated[AsyncSession, Depends(get_session)],
     _user: Annotated[AppUser, Depends(require_admin)],
     status: NormalizedOrderStatus | None = None,
+    fulfilment: str | None = Query(
+        default=None, pattern="^(attention|to_allocate|sourcing|to_send|sent|own_stock)$"
+    ),
     color_status: ColorExtractionStatus | None = None,
     color: str | None = Query(default=None, max_length=120),
     search: str | None = Query(default=None, max_length=120),
@@ -177,30 +204,47 @@ async def list_orders(
     if to_date is not None:
         conditions.append(DarazOrder.platform_created_at <= to_date)
 
-    total = await session.scalar(select(func.count(DarazOrder.id)).where(*conditions))
-    orders = (
-        await session.scalars(
-            select(DarazOrder)
-            .where(*conditions)
-            .options(
-                selectinload(DarazOrder.channel),
-                selectinload(DarazOrder.items),
-            )
-            .order_by(
-                DarazOrder.platform_created_at.desc().nullslast(),
-                DarazOrder.first_seen_at.desc(),
-            )
-            .limit(limit)
-            .offset(offset)
+    base = (
+        select(DarazOrder)
+        .where(*conditions)
+        .options(selectinload(DarazOrder.channel), selectinload(DarazOrder.items))
+        .order_by(
+            DarazOrder.platform_created_at.desc().nullslast(), DarazOrder.first_seen_at.desc()
         )
-    ).all()
+    )
+    if fulfilment is None:
+        total = await session.scalar(select(func.count(DarazOrder.id)).where(*conditions))
+        orders = list((await session.scalars(base.limit(limit).offset(offset))).all())
+        states = await fulfilment_service.compute(session, orders)
+    else:
+        # Fulfilment is derived from several tables, so filter in Python over a bounded set.
+        candidates = list((await session.scalars(base.limit(3000))).all())
+        all_states = await fulfilment_service.compute(session, candidates)
+        matching = [o for o in candidates if all_states[o.id]["status"] == fulfilment]
+        total = len(matching)
+        orders = matching[offset : offset + limit]
+        states = {o.id: all_states[o.id] for o in orders}
 
+    allocated = await allocation_summary_for_items(
+        session, [item.id for order in orders for item in order.items]
+    )
     return DarazOrderListOut(
-        items=[_order_summary(order) for order in orders],
+        items=[_order_summary(order, allocated, states.get(order.id)) for order in orders],
         total=int(total or 0),
         limit=limit,
         offset=offset,
     )
+
+
+@router.get("/fulfilment-counts")
+async def fulfilment_counts(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    _user: Annotated[AppUser, Depends(require_admin)],
+) -> dict[str, Any]:
+    return {
+        "counts": await fulfilment_service.counts(session),
+        "labels": fulfilment_service.LABELS,
+    }
 
 
 @router.get("/{order_id}", response_model=DarazOrderDetailOut)
@@ -220,7 +264,9 @@ async def get_order_detail(
     )
     if order is None:
         raise NotFoundError("Order not found")
-    return _order_detail(order)
+    allocated = await allocation_summary_for_items(session, [item.id for item in order.items])
+    states = await fulfilment_service.compute(session, [order])
+    return _order_detail(order, allocated, states.get(order.id))
 
 
 @router.post("/sync", response_model=DarazSyncRunOut)

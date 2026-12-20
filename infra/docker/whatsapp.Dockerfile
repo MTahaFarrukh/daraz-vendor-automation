@@ -16,6 +16,8 @@ RUN addgroup --system --gid 1001 nodejs && adduser --system --uid 1001 nodejs
 COPY --from=builder --chown=nodejs:nodejs /app/package.json ./package.json
 COPY --from=builder --chown=nodejs:nodejs /app/node_modules ./node_modules
 COPY --from=builder --chown=nodejs:nodejs /app/dist ./dist
+ENV HOST=0.0.0.0
+RUN mkdir -p /data/whatsapp-session && chown -R nodejs:nodejs /data
 USER nodejs
 EXPOSE 3001
 CMD ["node", "dist/index.js"]

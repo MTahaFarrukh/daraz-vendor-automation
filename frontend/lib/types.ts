@@ -41,6 +41,7 @@ export type InventoryItem = {
   variation_text_normalized: string | null;
   parsed_variations: ParsedVariation[];
   color_values_raw: string[];
+  total_qty: number;
   color_values_normalized: string[];
   category_path: string | null;
   owner_code: string | null;
@@ -195,6 +196,7 @@ export type DarazOrderItem = {
   match_status: string;
   matched_mapping_id: string | null;
   qty: number;
+  allocated_qty: number;
   unit_price: string | null;
   paid_price: string | null;
   item_status: string | null;
@@ -237,6 +239,13 @@ export type DarazOrderSummary = {
   missing_color_count: number;
   ambiguous_color_count: number;
   color_values_raw: string[];
+  total_qty: number;
+  allocated_qty: number;
+  first_item_title: string | null;
+  fulfilment: FulfilmentStatus;
+  fulfilment_label: string;
+  fulfilment_reason: string | null;
+  fulfilment_vendors: { code: string; is_personal: boolean }[];
 };
 
 export type DarazOrderDetail = DarazOrderSummary & {
@@ -390,3 +399,5 @@ export type ApiErrorBody = {
     request_id?: string;
   };
 };
+
+export type FulfilmentStatus = "attention" | "to_allocate" | "sourcing" | "to_send" | "sent" | "own_stock";

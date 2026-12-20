@@ -336,7 +336,7 @@ export default function MatchingReviewPage() {
                   onClick={() => setSelectedReviewId(review.id)}
                   className={`w-full rounded-xl border p-4 text-left transition ${
                     isSelected
-                      ? "border-amber-400/60 bg-slate-900/90"
+                      ? "border-accent/70 bg-raised/80"
                       : "border-slate-800 bg-slate-900/50 hover:border-slate-700"
                   }`}
                 >

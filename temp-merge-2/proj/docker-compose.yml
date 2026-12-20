@@ -1,0 +1,154 @@
+name: daraz-vendor-automation
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-daraz_vendor}
+      POSTGRES_USER: ${POSTGRES_USER:-daraz}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-daraz_local_only}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-daraz} -d ${POSTGRES_DB:-daraz_vendor}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: infra/docker/backend.Dockerfile
+    command:
+      - sh
+      - -c
+      - >
+        alembic upgrade head &&
+        python -m app.scripts.seed_reference_data &&
+        uvicorn app.main:app --host 0.0.0.0 --port 8000
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-daraz}:${POSTGRES_PASSWORD:-daraz_local_only}@postgres:5432/${POSTGRES_DB:-daraz_vendor}
+      API_PROXY_TARGET: http://api:8000
+      # Inside Docker the API reaches the WhatsApp service by its service name, never localhost.
+      WHATSAPP_SERVICE_URL: http://whatsapp:3001
+      WHATSAPP_DRY_RUN: ${WHATSAPP_DRY_RUN:-true}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: infra/docker/backend.Dockerfile
+    command:
+      - sh
+      - -c
+      - >
+        alembic upgrade head &&
+        python -m app.workers.main
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-daraz}:${POSTGRES_PASSWORD:-daraz_local_only}@postgres:5432/${POSTGRES_DB:-daraz_vendor}
+      WORKER_SCHEDULER_ENABLED: ${WORKER_SCHEDULER_ENABLED:-true}
+      # Inside Docker the API reaches the WhatsApp service by its service name, never localhost.
+      WHATSAPP_SERVICE_URL: http://whatsapp:3001
+      WHATSAPP_DRY_RUN: ${WHATSAPP_DRY_RUN:-true}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: infra/docker/frontend.Dockerfile
+      args:
+        API_PROXY_TARGET: http://api:8000
+    environment:
+      API_PROXY_TARGET: http://api:8000
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/login').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  whatsapp:
+    build:
+      context: .
+      dockerfile: infra/docker/whatsapp.Dockerfile
+    env_file:
+      - .env
+    environment:
+      # Bind to all interfaces INSIDE the container so the API container (and the published
+      # port) can reach it. Exposure to the outside is limited by the 127.0.0.1 port mapping.
+      HOST: 0.0.0.0
+      PORT: "3001"
+      WHATSAPP_SESSION_DIR: /data/whatsapp-session
+      # Safe defaults: nothing connects or sends unless you deliberately change .env.
+      WHATSAPP_ENABLE_CONNECTION: ${WHATSAPP_ENABLE_CONNECTION:-false}
+      WHATSAPP_DRY_RUN: ${WHATSAPP_DRY_RUN:-true}
+      WHATSAPP_ALLOW_SEND: ${WHATSAPP_ALLOW_SEND:-false}
+    ports:
+      # Host-side port is loopback only; the API uses the internal network instead.
+      - "127.0.0.1:3001:3001"
+    volumes:
+      # The paired session must survive container rebuilds (otherwise you re-scan the QR each time).
+      - whatsapp_session:/data/whatsapp-session
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3001/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["proxy"]
+    volumes:
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  whatsapp_session:

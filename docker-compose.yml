@@ -34,6 +34,9 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-daraz}:${POSTGRES_PASSWORD:-daraz_local_only}@postgres:5432/${POSTGRES_DB:-daraz_vendor}
       API_PROXY_TARGET: http://api:8000
+      # Inside Docker the API reaches the WhatsApp service by its service name, never localhost.
+      WHATSAPP_SERVICE_URL: http://whatsapp:3001
+      WHATSAPP_DRY_RUN: ${WHATSAPP_DRY_RUN:-true}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -65,6 +68,9 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-daraz}:${POSTGRES_PASSWORD:-daraz_local_only}@postgres:5432/${POSTGRES_DB:-daraz_vendor}
       WORKER_SCHEDULER_ENABLED: ${WORKER_SCHEDULER_ENABLED:-true}
+      # Inside Docker the API reaches the WhatsApp service by its service name, never localhost.
+      WHATSAPP_SERVICE_URL: http://whatsapp:3001
+      WHATSAPP_DRY_RUN: ${WHATSAPP_DRY_RUN:-true}
     depends_on:
       postgres:
         condition: service_healthy
@@ -103,11 +109,21 @@ services:
     env_file:
       - .env
     environment:
-      WHATSAPP_ENABLE_CONNECTION: "false"
-      WHATSAPP_DRY_RUN: "true"
+      # Bind to all interfaces INSIDE the container so the API container (and the published
+      # port) can reach it. Exposure to the outside is limited by the 127.0.0.1 port mapping.
+      HOST: 0.0.0.0
       PORT: "3001"
+      WHATSAPP_SESSION_DIR: /data/whatsapp-session
+      # Safe defaults: nothing connects or sends unless you deliberately change .env.
+      WHATSAPP_ENABLE_CONNECTION: ${WHATSAPP_ENABLE_CONNECTION:-false}
+      WHATSAPP_DRY_RUN: ${WHATSAPP_DRY_RUN:-true}
+      WHATSAPP_ALLOW_SEND: ${WHATSAPP_ALLOW_SEND:-false}
     ports:
+      # Host-side port is loopback only; the API uses the internal network instead.
       - "127.0.0.1:3001:3001"
+    volumes:
+      # The paired session must survive container rebuilds (otherwise you re-scan the QR each time).
+      - whatsapp_session:/data/whatsapp-session
     healthcheck:
       test:
         - CMD
@@ -135,3 +151,4 @@ services:
 
 volumes:
   postgres_data:
+  whatsapp_session:

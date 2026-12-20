@@ -7,11 +7,15 @@ from app.models.daraz import (
     OrderStatusHistory,
 )
 from app.models.enums import (
+    AllocationKind,
+    AllocationReversalType,
+    AllocationStatus,
     ColorExtractionStatus,
     ColorMatchMode,
     DarazChannelStatus,
     IdentityStatus,
     JobRunStatus,
+    LedgerEntryType,
     MappingSource,
     MappingStatus,
     MatchingReviewReason,
@@ -20,11 +24,17 @@ from app.models.enums import (
     OrderIngestSource,
     OrderItemMatchStatus,
     SourceKey,
+    SourcingResponseChannel,
+    SourcingStatus,
+    StockEventType,
     SyncRunStatus,
     TotalQuantityValidation,
     UserRole,
     VendorCode,
+    WhatsAppMessageKind,
+    WhatsAppMessageStatus,
 )
+from app.models.finance import LedgerEntry, OrderItemAllocation
 from app.models.inventory import (
     InventoryAlias,
     InventoryItem,
@@ -39,9 +49,28 @@ from app.models.matching import (
     SourceSelectionLearning,
 )
 from app.models.operations import AppSetting, AppUser, AuditLog, JobRun
+from app.models.sourcing import SourcingRequest, SourcingResponse, WhatsAppMessage
+from app.models.stock import StockPoolState, StockReconciliationEvent, StockReflectedAllocation
 from app.models.vendor import Vendor
 
 __all__ = [
+    "WhatsAppMessageKind",
+    "StockEventType",
+    "StockPoolState",
+    "StockReconciliationEvent",
+    "StockReflectedAllocation",
+    "AllocationKind",
+    "AllocationReversalType",
+    "AllocationStatus",
+    "LedgerEntry",
+    "LedgerEntryType",
+    "OrderItemAllocation",
+    "SourcingRequest",
+    "SourcingResponse",
+    "SourcingResponseChannel",
+    "SourcingStatus",
+    "WhatsAppMessage",
+    "WhatsAppMessageStatus",
     "AppSetting",
     "AppUser",
     "AuditLog",

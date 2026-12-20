@@ -24,7 +24,7 @@ def test_supabase_test_database_url_is_rejected() -> None:
 
 def test_remote_test_database_url_is_rejected() -> None:
     url = "postgresql+asyncpg://postgres:password@db.example.com:5432/daraz_vendor_test"
-    with pytest.raises(pytest.UsageError, match="remote/shared hosts are forbidden"):
+    with pytest.raises(pytest.UsageError, match="remote/shared hosts"):
         validate_test_database_url(url)
 
 

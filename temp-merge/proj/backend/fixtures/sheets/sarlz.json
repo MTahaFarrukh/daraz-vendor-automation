@@ -1,0 +1,15 @@
+{
+  "values": [
+    ["Daraz Hisaab Automation"],
+    ["", "ITEM", "VARIATIONS", "Vendor Price", "Total Quantity", "SARLZ Qty", "Office Qty", "Ammara Qty", "Ammi Qty", "Khurram Pervez Saas Qty", "Raahim Qty", "Home Goods Qty", "Taha Qty", "Zainab Qty", "Laiba Qty"],
+    ["", "WOMEN BAGS"],
+    ["", "Premium Handbag", "Color: Black\nMaterial: Leather", "1,250.50", "10", "2", "1", "0", "0", "0", "0", "0", "3", "4", "0"],
+    ["", "Travel Kits"],
+    ["", "Travel Kit Pro", "Color: Blue", "", "", "0", "2", "0", "0", "0", "0", "0", "0", "0", "0"],
+    ["", "PENS COLOURS"],
+    ["", "Gel Pen Set", "Color: Blue; Color: Red", "150", "5", "1", "0", "0", "0", "0", "0", "0", "0", "0", "4"],
+    ["", "Office Chair", "Color: Black", "2,000", "5", "N/A", "1", "0", "0", "0", "0", "0", "0", "0", "0"],
+    ["", "Plain Mug", "", "300", "2", "0", "0", "2", "0", "0", "0", "0", "0", "0", "0"],
+    ["", "premium handbag", "color: black\nmaterial: leather", "1,250.50", "1", "1", "0", "0", "0", "0", "0", "0", "0", "0", "0"]
+  ]
+}

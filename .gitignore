@@ -55,3 +55,8 @@ tmp/
 .tmp/
 .DS_Store
 Thumbs.db
+
+# WhatsApp session credentials and the sent-message log must never be committed
+.whatsapp-session/
+**/.whatsapp-session/
+whatsapp-session/

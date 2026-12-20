@@ -1,0 +1,12 @@
+{
+  "values": [
+    ["Evo & MTF"],
+    ["", "ITEM", "VARIATIONS", "Vendor Price", "Actual Price With Packing", "TOTAL", "Total Quantity", "EvoStore", "MTF"],
+    ["", "WOMEN BAGS"],
+    ["", "Evo Wireless Mouse", "Color: Grey", "800", "1,200", "4", "4", "4", "0"],
+    ["", "MTF Personal Notebook", "Color: Green", "120", "200", "3", "3", "0", "3"],
+    ["", "Hybrid Lamp", "Color: White", "500", "800", "3", "3", "2", "1"],
+    ["", "evo wireless mouse", "color: grey", "800", "1,200", "1", "1", "1", "0"],
+    ["", "Sample Pouch", "Color: Pink", "50", "80", "2", "", "0", "2"]
+  ]
+}

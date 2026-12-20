@@ -1,0 +1,77 @@
+{
+  "items_by_order": {
+    "200001001": [
+      {
+        "order_item_id": "300001001",
+        "order_id": "200001001",
+        "product_id": "9001",
+        "sku_id": "900101",
+        "sku": "SQ-PINK-01",
+        "name": "Cartoon Squishy Toy",
+        "variation": "Color Family:  Pink ; Size: M",
+        "quantity": 2,
+        "item_price": "749.50",
+        "paid_price": "749.50",
+        "status": "ready_to_ship"
+      }
+    ],
+    "200001002": [
+      {
+        "order_item_id": "300002001",
+        "order_id": "200001002",
+        "product_id": "9002",
+        "sku_id": "900201",
+        "sku": "GEL-BLUE-12",
+        "name": "Pink Flamingo Gel Pen Set",
+        "variation": "Size: 0.5mm",
+        "quantity": 1,
+        "item_price": "450.00",
+        "paid_price": "450.00",
+        "status": "ready_to_ship"
+      },
+      {
+        "order_item_id": "300002002",
+        "order_id": "200001002",
+        "product_id": "9003",
+        "sku_id": "900301",
+        "sku": "BAG-LPINK",
+        "name": "Travel Organizer Pouch",
+        "variation": "Color Family: Light Pink; Pack: Single",
+        "quantity": 1,
+        "item_price": "400.00",
+        "paid_price": "400.00",
+        "status": "ready_to_ship"
+      }
+    ],
+    "200001003": [
+      {
+        "order_item_id": "300003001",
+        "order_id": "200001003",
+        "product_id": "9004",
+        "sku_id": "900401",
+        "sku": "AMB-01",
+        "name": "Silicone Kitchen Mat",
+        "variation": "Color Family: Red; Color Family: Blue; Size: Large",
+        "quantity": 1,
+        "item_price": "2200.00",
+        "paid_price": "2200.00",
+        "status": "ready_to_ship"
+      }
+    ],
+    "200001004": [
+      {
+        "order_item_id": "300004001",
+        "order_id": "200001004",
+        "product_id": "9005",
+        "sku_id": "900501",
+        "sku": "NB-NAVY",
+        "name": "Spiral Notebook",
+        "variation": "Color Family: Navy Blue; Size: A5; Pack: 2",
+        "quantity": 1,
+        "item_price": "600.00",
+        "paid_price": "600.00",
+        "status": "canceled"
+      }
+    ]
+  }
+}

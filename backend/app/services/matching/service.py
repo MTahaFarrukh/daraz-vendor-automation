@@ -30,6 +30,7 @@ from app.models.matching import (
     SourceSelectionLearning,
 )
 from app.services.audit import record_audit
+from app.services.finance.stock import reserved_by_item, reserved_by_pool
 from app.services.matching.candidates import (
     SOURCE_PRIORITY_RANK,
     CandidateMatch,
@@ -178,6 +179,9 @@ async def _score_all_sources(
         .group_by(SourceSelectionLearning.inventory_source_id)
     )
     decision_counts = {source_id: int(count) for source_id, count in decision_rows}
+    reserved_totals = reserved_by_item(
+        await reserved_by_pool(session, None, exclude_order_item_id=order_item.id)
+    )
 
     candidates: list[CandidateMatch] = []
     sources_by_id = {item.source_id: item.source for item in inventory_items}
@@ -194,6 +198,7 @@ async def _score_all_sources(
                 order_item,
                 source_items,
                 prior_source_decisions=decision_counts,
+                reserved_qty=reserved_totals,
             )
         )
 
@@ -484,9 +489,21 @@ async def evaluate_order_item(
             confirmed.color_match_mode != ColorMatchMode.EXACT
             or color_norm in (inv_item.color_values_normalized or [])
         )
+        reserved_totals = (
+            reserved_by_item(
+                await reserved_by_pool(session, [inv_item.id], exclude_order_item_id=order_item.id)
+            )
+            if inv_item is not None
+            else {}
+        )
         stock_sufficient = (
             inv_item is not None
-            and sum(level.qty for level in inv_item.stock_levels) >= order_item.qty
+            and max(
+                sum(level.qty for level in inv_item.stock_levels)
+                - reserved_totals.get(inv_item.id, 0),
+                0,
+            )
+            >= order_item.qty
         )
         payable_eligible = inv_item is not None and inv_item.payable_eligible
         variation_ok = inv_item is not None and variation_compatible(order_item, inv_item)
@@ -868,7 +885,7 @@ async def confirm_review(
                 session.add(
                     InventoryAlias(
                         inventory_item_id=inv_item.id,
-                        alias_text=order_item.title.strip(),
+                        alias=order_item.title.strip()[:255],
                         normalized_alias=norm_alias,
                         source="daraz_confirmed",
                     )

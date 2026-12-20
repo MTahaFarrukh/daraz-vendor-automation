@@ -120,6 +120,7 @@ os.environ.setdefault("COOKIE_SECURE", "false")
 
 from app.core.config import AppEnvironment, DarazDataMode, Settings, SheetsDataMode  # noqa: E402
 from app.db.base import Base  # noqa: E402
+from app.db.guards import GUARD_STATEMENTS_UP, STOCK_GUARD_UP  # noqa: E402
 from app.models import (  # noqa: E402,F401
     AppSetting,
     AppUser,
@@ -153,6 +154,9 @@ async def _prepare(engine: AsyncEngine) -> None:
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.drop_all)
         await connection.run_sync(Base.metadata.create_all)
+        # Install the same DB-level financial guards that the Alembic migration installs.
+        for statement in (*GUARD_STATEMENTS_UP, *STOCK_GUARD_UP):
+            await connection.execute(text(statement))
     factory = async_sessionmaker(engine, expire_on_commit=False)
     async with factory() as session:
         await seed_reference_data(session)
@@ -161,14 +165,31 @@ async def _prepare(engine: AsyncEngine) -> None:
 
 async def _reset(engine: AsyncEngine) -> None:
     async with engine.begin() as connection:
+        # The append-only guard also blocks TRUNCATE; lift it only for this test-reset.
+        await connection.execute(
+            text("ALTER TABLE ledger_entries DISABLE TRIGGER trg_ledger_entries_no_truncate")
+        )
         await connection.execute(
             text(
-                "TRUNCATE TABLE source_selection_learning, matching_reviews, mapping_audit_logs, product_mappings, "
-                "daraz_oauth_states, order_status_history, daraz_order_items, "
+                "TRUNCATE TABLE stock_reflected_allocations, stock_reconciliation_events, "
+                "stock_pool_states, whatsapp_messages, sourcing_responses, ledger_entries, "
+                "order_item_allocations, sourcing_requests, "
+                "source_selection_learning, matching_reviews, mapping_audit_logs, product_mappings, "
+                "daraz_oauth_states, app_users, app_settings, order_status_history, daraz_order_items, "
                 "daraz_orders, daraz_sync_runs, daraz_channels, job_runs, audit_logs, "
                 "inventory_stock_levels, inventory_aliases, "
                 "inventory_items, inventory_sync_runs RESTART IDENTITY CASCADE"
             )
+        )
+        await connection.execute(
+            text("ALTER TABLE ledger_entries ENABLE TRIGGER trg_ledger_entries_no_truncate")
+        )
+        # Tests may create throwaway vendors/sources; keep only the seeded reference rows.
+        await connection.execute(
+            text("DELETE FROM inventory_sources WHERE key NOT IN ('sarlz', 'evo_mtf')")
+        )
+        await connection.execute(
+            text("DELETE FROM vendors WHERE code NOT IN ('SARLZ', 'EVO', 'MTF')")
         )
         await connection.execute(
             text("UPDATE inventory_sources SET last_sync_run_id = NULL, schema_signature = NULL")
