@@ -43,6 +43,10 @@ a database unique index blocks the same text for the same order and vendor; the 
 `clientMessageId` twice; two simultaneous clicks produce exactly one message (tested).
 
 ## Connection and session
+
+Run one WhatsApp service process per linked session. PostgreSQL records the approved message and commits the sending claim before contacting the service. The service writes a pending receipt to the persistent session directory before handing text to Baileys. If it restarts during that handoff, the receipt stays uncertain. Keep this directory on the same persistent volume across restarts.
+
+Use **Refresh receipt** in message history to check a sent message. Submission, server acknowledgement, delivery and read receipts are distinct. For an uncertain attempt, check delivery or inspect the selected group. After verifying non-delivery, prepare a fresh draft and approve its text again. A dry-run draft keeps its dry-run setting if the server later enables sending.
 * QR pairing from **WhatsApp > Start pairing**. The linked session is stored in `WHATSAPP_SESSION_DIR`
   (Docker: the `whatsapp_session` volume) and **resumes automatically after a restart** (no new QR).
 * Temporary disconnects reconnect with capped exponential backoff (max 8 attempts), then wait for you.

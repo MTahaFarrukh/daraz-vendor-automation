@@ -12,11 +12,13 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
+from app.core.errors import ConflictError
 from app.db.session import dispose_engine, get_session
 from app.main import app
 from app.models import (
     DarazOrder,
+    DarazOrderItem,
     InventoryItem,
     LedgerEntry,
     LedgerEntryType,
@@ -25,12 +27,93 @@ from app.models import (
     WhatsAppMessage,
 )
 from app.models.operations import AuditLog
+from app.services.daraz.sync import DarazOrderSyncService
 from app.services.finance import ledger
+from app.services.sheets.sync import InventorySyncService
 from app.services.whatsapp.client import SendResult
 from app.tests.helpers import get_or_fail, scalar_or_fail
+from app.tests.test_daraz_sync import DynamicFakeDarazClient, _relative_orders
 from app.tests.test_finance_api import _live_settings, login, world
 
 SF = async_sessionmaker[AsyncSession]
+
+
+@pytest.mark.parametrize(
+    ("vendor", "product", "color", "price"),
+    [
+        ("EVO", "Hybrid Lamp", "White", "500"),
+        ("MTF", "MTF Personal Notebook", "Green", "0"),
+        ("SARLZ", "Gel Pen Set", "Red", "150"),
+    ],
+)
+async def test_synced_order_through_vendor_balance(
+    api: httpx.AsyncClient,
+    session_factory: SF,
+    sync_service: InventorySyncService,
+    test_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    vendor: str,
+    product: str,
+    color: str,
+    price: str,
+) -> None:
+    fake = FakeWhatsApp()
+    use_fake(monkeypatch, fake)
+    await login(api, session_factory)
+    await sync_service.sync_all(triggered_by="test")
+    orders, items = _relative_orders()
+    raw = items["5001"][0]
+    raw.update(name=product, variation=f"Color Family: {color}", quantity=1)
+    if vendor == "SARLZ":
+        raw["variation"] += "; Color Family: Blue"
+    sync = DarazOrderSyncService(
+        DynamicFakeDarazClient(orders[:1], items), session_factory, test_settings
+    )
+    for _ in range(2):
+        run = await sync.sync_default_channel(triggered_by="test", force_full_backfill=True)
+        assert run.status.value == "succeeded"
+    async with session_factory() as session:
+        oi = (await session.scalars(select(DarazOrderItem))).one()
+        inventory = (
+            await session.scalars(select(InventoryItem).where(InventoryItem.name == product))
+        ).one()
+        owner = (await session.scalars(select(Vendor).where(Vendor.code == vendor))).one()
+    selection = {"order_item_id": str(oi.id), "inventory_item_id": str(inventory.id)}
+    if vendor == "SARLZ":
+        assert oi.color_extraction_status.value == "ambiguous"
+        path = f"/api/v1/orders/{oi.order_id}/items/{oi.id}/verify-variation"
+        assert (await api.post(path, json={"Color Family": "Yellow"})).status_code == 422
+        assert (await api.post(path, json={"Color Family": color})).status_code == 200
+        run = await sync.sync_default_channel(triggered_by="test", force_full_backfill=True)
+        assert run.status.value == "succeeded"
+        detail = (await api.get(f"/api/v1/orders/{oi.order_id}")).json()
+        assert detail["items"][0]["color_family_raw"] == color
+        assert detail["items"][0]["allocated_qty"] == 0
+    response = await api.post("/api/v1/allocations/confirm-match", json=selection)
+    assert response.status_code == 200 and response.json()["confirmed"]
+    request = {
+        **selection,
+        "vendor_id": str(owner.id),
+        "qty": 1,
+        "client_request_id": uuid.uuid4().hex,
+    }
+    replies = await asyncio.gather(
+        *(api.post("/api/v1/allocations", json=request) for _ in range(2))
+    )
+    assert all(r.status_code in (200, 201) for r in replies)
+    assert len({r.json()["id"] for r in replies}) == 1
+    overview = (await api.get(f"/api/v1/orders/{oi.order_id}/dispatch")).json()
+    entries = await ledger_rows(session_factory)
+    if vendor == "MTF":
+        assert entries == [] and overview["vendors"] == [] and fake.sent == []
+    else:
+        assert len(entries) == 1 and entries[0].amount == Decimal(price)
+        sent = await _send(api, str(oi.order_id), str(owner.id), overview)
+        assert sent.json()["status"] == "sent" and len(fake.sent) == 1
+        balances = (await api.get("/api/v1/vendors")).json()
+        assert Decimal(next(v["balance"] for v in balances if v["code"] == vendor)) == Decimal(
+            price
+        )
 
 
 class FakeWhatsApp:
@@ -176,12 +259,23 @@ async def test_c_repeated_processing_cannot_duplicate_the_payable(
             s,
             vendor_id=rows[0].vendor_id,
             entry_type=LedgerEntryType.ALLOCATION_PAYABLE,
-            amount=Decimal("1"),
-            description="dup",
+            amount=rows[0].amount,
+            description=rows[0].description,
             actor="t",
+            allocation_id=rows[0].allocation_id,
             idempotency_key=f"alloc-payable:{rows[0].allocation_id}",
         )
         assert created is False and again.id == rows[0].id
+        with pytest.raises(ConflictError):
+            await ledger.post_entry(
+                s,
+                vendor_id=rows[0].vendor_id,
+                entry_type=LedgerEntryType.MANUAL_ADDITION,
+                amount=Decimal("1"),
+                description="different transaction",
+                actor="t",
+                idempotency_key=rows[0].idempotency_key,
+            )
     # ...and the database itself refuses a duplicate key.
     async with session_factory() as s:
         s.add(
@@ -418,6 +512,11 @@ async def test_k_nothing_is_sent_without_explicit_approval(
     )
     assert no.status_code in (400, 422) and wrong.status_code == 409 and fake.sent == []
     ok = await api.post(
+        f"/api/v1/whatsapp/messages/{draft['id']}/approve",
+        json={"expected_body_hash": draft["body_hash"], "confirm": True},
+    )
+    assert ok.status_code == 200 and ok.json()["status"] == "approved" and fake.sent == []
+    ok = await api.post(
         f"/api/v1/whatsapp/messages/{draft['id']}/send",
         json={"expected_body_hash": draft["body_hash"], "confirm": True},
     )
@@ -460,13 +559,38 @@ async def test_uncertain_send_needs_a_delivery_check_before_any_retry(
     assert blocked.status_code == 409 and "uncertain" in blocked.text
     # The service has no record: stays uncertain, tells the admin to look at WhatsApp.
     unknown = (await api.post(f"/api/v1/whatsapp/messages/{mid}/check-delivery")).json()
-    assert unknown["status"] == "unknown" and "no record" in unknown["check_result"]
+    assert unknown["status"] == "unknown" and "check" in unknown["check_result"]
+    fake.known[mid] = {"known": True, "status": "uncertain", "message_id": None}
+    pending = (await api.post(f"/api/v1/whatsapp/messages/{mid}/check-delivery")).json()
+    assert pending["status"] == "unknown"
     # The service recorded the send: it becomes sent, with no resend.
     fake.known[mid] = {"known": True, "status": "delivered", "message_id": "wamid-9"}
     confirmed = (await api.post(f"/api/v1/whatsapp/messages/{mid}/check-delivery")).json()
     assert confirmed["status"] == "sent" and confirmed["provider_status"] == "delivered"
     assert len(fake.sent) == 1
     assert (await api.get(f"/api/v1/orders/{order_id}")).json()["fulfilment"] == "sent"
+
+
+async def test_changed_product_blocks_prepared_dispatch(
+    api: httpx.AsyncClient, session_factory: SF, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeWhatsApp()
+    use_fake(monkeypatch, fake)
+    w, _, item_id, order_id, _ = await _dispatch_ready(api, session_factory)
+    draft = (
+        await api.post(f"/api/v1/orders/{order_id}/dispatch/{w.v['EVO'].id}/drafts", json={})
+    ).json()
+    async with session_factory() as session:
+        item = await get_or_fail(session, DarazOrderItem, uuid.UUID(item_id))
+        item.seller_sku = "updated-sku"
+        await session.commit()
+    response = await api.post(
+        f"/api/v1/whatsapp/messages/{draft['id']}/send",
+        json={"confirm": True, "expected_body_hash": draft["body_hash"]},
+    )
+    assert response.status_code == 409 and fake.sent == []
+    overview = (await api.get(f"/api/v1/orders/{order_id}/dispatch")).json()
+    assert overview["vendors"][0]["product_changed"] and overview["vendors"][0]["preview"] is None
 
 
 async def test_group_is_configurable_and_used_for_sending(

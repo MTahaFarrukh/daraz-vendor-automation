@@ -1,11 +1,13 @@
 """One plain-language fulfilment status per order, derived from real records only."""
 
 from collections import defaultdict
+from collections.abc import AsyncIterator
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.models.daraz import DarazOrder
 from app.models.enums import (
@@ -18,6 +20,8 @@ from app.models.enums import (
 from app.models.finance import OrderItemAllocation
 from app.models.sourcing import SourcingRequest, WhatsAppMessage
 from app.models.vendor import Vendor
+from app.services.finance.allocation import product_changed
+from app.services.matching.candidates import has_variation_conflicts
 
 # Display order for filters and counts.
 STATUSES = ("attention", "to_allocate", "sourcing", "to_send", "sent", "own_stock")
@@ -74,6 +78,7 @@ async def compute(session: AsyncSession, orders: list[DarazOrder]) -> dict[UUID,
     out: dict[UUID, dict[str, Any]] = {}
     for order in orders:
         mine = allocs.get(order.id, [])
+        items_by_id = {item.id: item for item in order.items}
         per_item: dict[UUID, int] = defaultdict(int)
         for a in mine:
             per_item[a.order_item_id] += a.qty
@@ -84,6 +89,10 @@ async def compute(session: AsyncSession, orders: list[DarazOrder]) -> dict[UUID,
             m.status in (WhatsAppMessageStatus.UNKNOWN, WhatsAppMessageStatus.SENDING) for m in msgs
         ):
             reason = "A WhatsApp message has an uncertain result: check the group"
+        elif not order.items:
+            reason = "Order items have not been imported"
+        elif any(product_changed(a, items_by_id[a.order_item_id]) for a in mine):
+            reason = "Daraz product details changed after allocation"
         elif _latest_failed(msgs):
             reason = "A WhatsApp message failed to send"
         else:
@@ -91,6 +100,9 @@ async def compute(session: AsyncSession, orders: list[DarazOrder]) -> dict[UUID,
                 done = per_item.get(item.id, 0)
                 if done > item.qty:
                     reason = "Allocated more than was ordered"
+                    break
+                if done < item.qty and has_variation_conflicts(item.variation):
+                    reason = "Order variation has conflicting values"
                     break
                 if done < item.qty and (
                     item.color_extraction_status is not ColorExtractionStatus.PRESENT
@@ -133,25 +145,39 @@ async def compute(session: AsyncSession, orders: list[DarazOrder]) -> dict[UUID,
     return out
 
 
-async def counts(session: AsyncSession) -> dict[str, int]:
-    """How many orders are in each state (bounded to the most recent 3000 orders)."""
-    from sqlalchemy.orm import selectinload
+async def iter_states(
+    session: AsyncSession, query: Select[tuple[DarazOrder]]
+) -> AsyncIterator[tuple[DarazOrder, dict[str, Any]]]:
+    result = await session.stream_scalars(query.execution_options(yield_per=250))
+    try:
+        async for batch in result.partitions(250):
+            orders = list(batch)
+            states = await compute(session, orders)
+            for order in orders:
+                yield order, states[order.id]
+    finally:
+        await result.close()
 
-    orders = list(
-        (
-            await session.scalars(
-                select(DarazOrder)
-                .options(selectinload(DarazOrder.items))
-                .order_by(DarazOrder.first_seen_at.desc())
-                .limit(3000)
-            )
-        ).all()
+
+async def summary(session: AsyncSession) -> tuple[dict[str, int], list[dict[str, Any]]]:
+    counts = {key: 0 for key in STATUSES}
+    attention: list[dict[str, Any]] = []
+    query = (
+        select(DarazOrder)
+        .options(selectinload(DarazOrder.items))
+        .order_by(DarazOrder.first_seen_at.desc(), DarazOrder.id)
     )
-    states = await compute(session, orders)
-    result = {key: 0 for key in STATUSES}
-    for order in orders:
-        result[states[order.id]["status"]] += 1
-    return result
+    async for order, state in iter_states(session, query):
+        counts[state["status"]] += 1
+        if state["status"] == "attention" and len(attention) < 6:
+            attention.append(
+                {
+                    "id": order.id,
+                    "platform_order_id": order.platform_order_id,
+                    "reason": state["reason"],
+                }
+            )
+    return counts, attention
 
 
 def _latest_failed(msgs: list[WhatsAppMessage]) -> bool:

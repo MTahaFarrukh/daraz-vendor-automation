@@ -951,18 +951,16 @@ async def test_duplicate_inventory_and_color_override_guards(
                 reason="   ",
             )
 
-        resolved, mapping = await confirm_review(
-            session,
-            review.id,
-            inventory_item_id=blue_inv.id,
-            inventory_source_id=source.id,
-            color_match_mode=ColorMatchMode.MANUAL_OVERRIDE,
-            actor_id="admin",
-            reason="Vendor labels cool-white ring light as Blue in sheet",
-        )
-        assert resolved.status == MatchingReviewStatus.RESOLVED
-        assert mapping is not None
-        assert mapping.color_match_mode == ColorMatchMode.MANUAL_OVERRIDE
+        with pytest.raises(ValidationError, match="different Color Family"):
+            await confirm_review(
+                session,
+                review.id,
+                inventory_item_id=blue_inv.id,
+                inventory_source_id=source.id,
+                color_match_mode=ColorMatchMode.MANUAL_OVERRIDE,
+                actor_id="admin",
+                reason="Vendor labels cool-white ring light as Blue in sheet",
+            )
 
 
 async def test_correct_mapping_supersedes_old_version_with_audit_trail(

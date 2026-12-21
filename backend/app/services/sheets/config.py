@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.core.config import Settings
 from app.core.errors import SheetsSchemaError
 from app.models.enums import SourceKey, VendorCode
 from app.services.sheets.constants import (
@@ -81,6 +82,17 @@ def _quantity_columns_from_map(source: "InventorySource") -> tuple[QuantityColum
             ) from exc
         columns.append(QuantityColumn(header=header, owner_code=owner))
     return tuple(columns)
+
+
+def configured_tab(source: "InventorySource", settings: Settings) -> str:
+    fields = {"sarlz": "google_sheet_sarlz_tab", "evo_mtf": "google_sheet_evomtf_tab"}
+    field = fields.get(source.key)
+    if field and field in settings.model_fields_set:
+        tab = str(getattr(settings, field)).strip()
+        if not tab:
+            raise SheetsSchemaError(f"The configured tab name for {source.key} is empty")
+        return tab
+    return source.tab_name
 
 
 def source_config_from_model(source: "InventorySource") -> SourceConfig:

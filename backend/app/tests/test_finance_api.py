@@ -8,8 +8,10 @@ from typing import Any
 import httpx
 import pytest
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.api.deps import get_current_user
 from app.core.config import Settings, get_settings
 from app.core.security import hash_password
 from app.db.session import dispose_engine, get_session
@@ -141,7 +143,23 @@ async def test_every_new_endpoint_requires_authentication(api: httpx.AsyncClient
 async def test_non_admin_user_is_rejected(api: httpx.AsyncClient, session_factory: SF) -> None:
     roles = [r for r in UserRole if r is not UserRole.ADMIN]
     if not roles:
-        pytest.skip("only an admin role exists")
+        # The current schema only provisions admins. Verify the database boundary
+        # and exercise the route guard with a non-admin authentication result.
+        async with session_factory() as s:
+            from sqlalchemy import text
+
+            with pytest.raises(IntegrityError):
+                await s.execute(
+                    text(
+                        "INSERT INTO app_users (id, username, password_hash, role, active) VALUES (:id, 'viewer', 'fixture', 'staff', true)"
+                    ),
+                    {"id": uuid.uuid4()},
+                )
+        app.dependency_overrides[get_current_user] = lambda: AppUser(
+            username="viewer", role="staff"
+        )
+        assert (await api.get("/api/v1/vendors")).status_code in (401, 403)
+        return
     async with session_factory() as s:
         s.add(
             AppUser(
@@ -421,7 +439,13 @@ async def test_whatsapp_timeout_is_unknown_and_requires_manual_resolution(
     )
     assert res.json()["status"] == "failed"
     retry = await api.post(f"/api/v1/whatsapp/messages/{draft['id']}/send", json=payload)
-    assert retry.status_code == 200 and len(fake.sent) == 2  # explicit admin retry only
+    assert retry.status_code == 409 and len(fake.sent) == 1
+    fresh = (
+        await api.post(f"/api/v1/sourcing/requests/{req['id']}/whatsapp/drafts", json={})
+    ).json()
+    assert fresh["id"] != draft["id"]
+    retry = await api.post(f"/api/v1/whatsapp/messages/{fresh['id']}/send", json=payload)
+    assert retry.status_code == 200 and len(fake.sent) == 2
 
 
 async def test_whatsapp_definitive_failure_is_sanitized(

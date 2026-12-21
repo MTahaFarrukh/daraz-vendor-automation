@@ -85,6 +85,85 @@ test("the same clientMessageId never produces a second WhatsApp message", withDi
   assert.deepEqual(first, second);
 }));
 
+test("two simultaneous sends with the same clientMessageId produce exactly one WhatsApp message", withDir(async (dir) => {
+  const manager = new WhatsAppManager(dir, GROUP, true, 30, 0);
+  const socket = fakeSocket();
+  const sendMessage = socket.sendMessage.bind(socket);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let calls = 0;
+  socket.sendMessage = async (jid, content) => {
+    calls += 1;
+    await gate;
+    return sendMessage(jid, content);
+  };
+  open(manager, socket);
+
+  const first = manager.send(GROUP, "order", "concurrent-1");
+  const second = manager.send(GROUP, "order", "concurrent-1");
+  release();
+  const [a, b] = await Promise.all([first, second]);
+
+  assert.equal(calls, 1);
+  assert.equal(socket.sent.length, 1);
+  assert.deepEqual(a, b);
+  assert.deepEqual(a, { ok: true, messageId: "wamid-1" });
+}));
+
+test("many simultaneous sends with the same clientMessageId produce exactly one WhatsApp message", withDir(async (dir) => {
+  const manager = new WhatsAppManager(dir, GROUP, true, 30, 0);
+  const socket = fakeSocket();
+  const sendMessage = socket.sendMessage.bind(socket);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let calls = 0;
+  socket.sendMessage = async (jid, content) => {
+    calls += 1;
+    await gate;
+    return sendMessage(jid, content);
+  };
+  open(manager, socket);
+
+  const callsInFlight = Array.from({ length: 5 }, () => manager.send(GROUP, "order", "concurrent-2"));
+  release();
+  const results = await Promise.all(callsInFlight);
+
+  assert.equal(calls, 1);
+  assert.equal(socket.sent.length, 1);
+  for (const result of results) assert.deepEqual(result, results[0]);
+  assert.equal(results[0].ok, true);
+}));
+
+test("an uncertain send blocks the same ID before and after a restart", withDir(async (dir) => {
+  const manager = new WhatsAppManager(dir, GROUP, true, 30, 0);
+  const socket = fakeSocket();
+  const sendMessage = socket.sendMessage.bind(socket);
+  let calls = 0;
+  socket.sendMessage = async (jid, content) => {
+    calls += 1;
+    if (calls === 1) throw new Error("socket closed");
+    return sendMessage(jid, content);
+  };
+  open(manager, socket);
+
+  const [first, second] = await Promise.all([
+    manager.send(GROUP, "order", "retry-1"),
+    manager.send(GROUP, "order", "retry-1"),
+  ]);
+  assert.equal(calls, 1);
+  assert.deepEqual(first, { ok: false, code: "rejected", definitive: false });
+  assert.deepEqual(second, first);
+  assert.equal(manager.messageStatus("retry-1").status, "uncertain");
+
+  const retry = await manager.send(GROUP, "order", "retry-1");
+  assert.deepEqual(retry, first);
+  const restarted = new WhatsAppManager(dir, GROUP, true, 30, 0);
+  open(restarted, socket);
+  assert.deepEqual(await restarted.send(GROUP, "order", "retry-1"), first);
+  assert.equal(calls, 1);
+  assert.equal(socket.sent.length, 0);
+}));
+
 test("hourly sending cap is enforced", withDir(async (dir) => {
   const manager = new WhatsAppManager(dir, GROUP, true, 2, 0);
   const socket = fakeSocket();
@@ -103,7 +182,7 @@ test("what was sent survives a restart, so delivery can be checked", withDir(asy
   const afterRestart = new WhatsAppManager(dir, GROUP, true, 30, 0);
   const status = afterRestart.messageStatus("msg-42");
   assert.equal(status.known, true);
-  assert.equal(status.status, "server_ack");
+  assert.equal(status.status, "submitted");
   assert.equal(afterRestart.messageStatus("never-sent").known, false);
 }));
 
@@ -116,7 +195,7 @@ test("a failed send is reported as not definitive and is not recorded as sent", 
   open(manager, socket);
   const outcome = await manager.send(GROUP, "x", "m9");
   assert.deepEqual([outcome.ok, outcome.code, outcome.definitive], [false, "rejected", false]);
-  assert.equal(manager.messageStatus("m9").known, false);
+  assert.equal(manager.messageStatus("m9").status, "uncertain");
 }));
 
 test("a saved session is detected for automatic resume", withDir(async (dir) => {
@@ -125,6 +204,26 @@ test("a saved session is detected for automatic resume", withDir(async (dir) => 
   const { writeFileSync } = await import("node:fs");
   writeFileSync(join(dir, "creds.json"), "{}");
   assert.equal(manager.hasSavedSession(), true);
+}));
+
+test("an hourly cap survives a service restart", withDir(async (dir) => {
+  const socket = fakeSocket();
+  const first = new WhatsAppManager(dir, GROUP, true, 1, 0);
+  open(first, socket);
+  assert.equal((await first.send(GROUP, "order", "a")).ok, true);
+  const restarted = new WhatsAppManager(dir, GROUP, true, 1, 0);
+  open(restarted, socket);
+  assert.equal((await restarted.send(GROUP, "other", "b")).code, "rate_limited");
+  assert.equal(socket.sent.length, 1);
+}));
+
+test("a definitive pre-send failure permits an explicit retry", withDir(async (dir) => {
+  const manager = new WhatsAppManager(dir, GROUP, true, 30, 0);
+  assert.equal((await manager.send(GROUP, "order", "a")).definitive, true);
+  const socket = fakeSocket();
+  open(manager, socket);
+  assert.equal((await manager.send(GROUP, "order", "a")).ok, true);
+  assert.equal(socket.sent.length, 1);
 }));
 
 function signedRequest(token: string, body: string, tamper = false): { request: FastifyRequest; raw: Buffer } {

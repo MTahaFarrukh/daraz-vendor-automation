@@ -31,6 +31,12 @@ def compose() -> dict[str, Any]:
     return data
 
 
+def test_web_accepts_loopback_health_probe_and_waits_for_database_readiness() -> None:
+    services = compose()["services"]
+    assert services["web"]["environment"]["HOSTNAME"] == "0.0.0.0"
+    assert "/health/ready" in services["api"]["healthcheck"]["test"][-1]
+
+
 def test_compose_api_and_worker_reach_whatsapp_by_service_name() -> None:
     services = compose()["services"]
     assert "whatsapp" in services
@@ -104,7 +110,7 @@ def free_port() -> int:
 
 
 @pytest.fixture()
-def node_service() -> Iterator[Any]:
+def node_service(tmp_path: Path) -> Iterator[Any]:
     if shutil.which("node") is None or not DIST.exists():
         pytest.skip("Node or the built whatsapp-service (npm run build) is not available")
     procs: list[subprocess.Popen[bytes]] = []
@@ -115,6 +121,10 @@ def node_service() -> Iterator[Any]:
             **os.environ,
             "PORT": str(port),
             "WHATSAPP_INTERNAL_TOKEN": TOKEN,
+            "WHATSAPP_ENABLE_CONNECTION": "false",
+            "WHATSAPP_ALLOW_SEND": "false",
+            "WHATSAPP_DRY_RUN": "true",
+            "WHATSAPP_SESSION_DIR": str(tmp_path),
             "LOG_LEVEL": "silent",
         }
         env.pop("HOST", None)

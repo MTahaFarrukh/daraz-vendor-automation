@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.errors import ConflictError, NotFoundError, ValidationError
+from app.models.daraz import DarazOrder, DarazOrderItem
 from app.models.enums import (
     AllocationStatus,
     SourcingStatus,
@@ -29,6 +30,7 @@ from app.models.finance import OrderItemAllocation
 from app.models.operations import AppSetting
 from app.models.sourcing import SourcingRequest, WhatsAppMessage
 from app.services.audit import record_audit
+from app.services.finance.allocation import product_changed
 from app.services.sourcing.service import ACTIVE_STATUSES, get_request
 from app.services.whatsapp.client import WhatsAppClient
 
@@ -43,11 +45,11 @@ def render_sourcing_message(req: SourcingRequest) -> str:
         "*Sourcing request*",
         f"Product: {snap.get('title', '')}",
         f"Color Family: {snap.get('color_family_raw', '')}",
+        f"SKU: {snap.get('seller_sku') or 'Unavailable'}",
+        f"Order: {snap.get('order_number') or snap.get('platform_order_id') or 'Unavailable'}",
         f"Quantity needed: {req.qty_required}",
         f"Ref: {str(req.id)[:8]}",
     ]
-    if req.notes:
-        lines.append(f"Note: {req.notes}")
     lines.append("Please reply with availability and your price per piece.")
     return "\n".join(lines)
 
@@ -126,21 +128,41 @@ async def create_draft(
     settings: Settings,
     idempotency_key: str | None,
 ) -> tuple[WhatsAppMessage, bool]:
+    req = await get_request(session, request_id, lock=True)
     if idempotency_key:
         existing = await session.scalar(
             select(WhatsAppMessage).where(WhatsAppMessage.idempotency_key == idempotency_key)
         )
         if existing is not None:
+            if existing.sourcing_request_id != request_id:
+                raise ConflictError("This request ID belongs to another sourcing request")
             return existing, False
-    req = await get_request(session, request_id, lock=True)
     if req.status not in ACTIVE_STATUSES:
         raise ConflictError(f"This request is {req.status.value}; no message can be drafted")
+    pending = await session.scalar(
+        select(WhatsAppMessage.id)
+        .where(
+            WhatsAppMessage.sourcing_request_id == req.id,
+            WhatsAppMessage.status.in_(
+                (WhatsAppMessageStatus.SENDING, WhatsAppMessageStatus.UNKNOWN)
+            ),
+        )
+        .limit(1)
+    )
+    if pending:
+        raise ConflictError("Check the group and resolve the uncertain sourcing message first.")
     # Only one live draft per request: older drafts are superseded, never silently sent.
     await session.execute(
         update(WhatsAppMessage)
         .where(
             WhatsAppMessage.sourcing_request_id == req.id,
-            WhatsAppMessage.status == WhatsAppMessageStatus.DRAFT,
+            WhatsAppMessage.status.in_(
+                (
+                    WhatsAppMessageStatus.DRAFT,
+                    WhatsAppMessageStatus.APPROVED,
+                    WhatsAppMessageStatus.FAILED,
+                )
+            ),
         )
         .values(status=WhatsAppMessageStatus.CANCELLED)
     )
@@ -173,7 +195,10 @@ async def create_draft(
 
 async def _lock_message(session: AsyncSession, message_id: UUID) -> WhatsAppMessage:
     msg = await session.scalar(
-        select(WhatsAppMessage).where(WhatsAppMessage.id == message_id).with_for_update()
+        select(WhatsAppMessage)
+        .where(WhatsAppMessage.id == message_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if msg is None:
         raise NotFoundError("Message not found")
@@ -187,11 +212,15 @@ async def _check_still_valid(session: AsyncSession, msg: WhatsAppMessage) -> Sou
         req = await get_request(session, msg.sourcing_request_id)
         if req.status not in ACTIVE_STATUSES:
             raise ConflictError(f"The sourcing request is {req.status.value}")
+        if render_sourcing_message(req) != msg.body:
+            raise ConflictError("The sourcing message changed. Prepare and approve a new draft.")
         return req
     ids = [UUID(i) for i in msg.allocation_ids]
     live = (
-        await session.scalars(
-            select(OrderItemAllocation.id).where(
+        await session.execute(
+            select(OrderItemAllocation, DarazOrderItem)
+            .join(DarazOrderItem, DarazOrderItem.id == OrderItemAllocation.order_item_id)
+            .where(
                 OrderItemAllocation.id.in_(ids),
                 OrderItemAllocation.status == AllocationStatus.CONFIRMED,
             )
@@ -201,6 +230,8 @@ async def _check_still_valid(session: AsyncSession, msg: WhatsAppMessage) -> Sou
         raise ConflictError(
             "An allocation in this message was reversed since you previewed it. Prepare the message again."
         )
+    if any(product_changed(allocation, item) for allocation, item in live):
+        raise ConflictError("Daraz product details changed. Review the allocation before dispatch.")
     return None
 
 
@@ -213,24 +244,51 @@ async def approve_and_send(
     confirm: bool,
     settings: Settings,
     client: WhatsAppClient | None,
+    approve_only: bool = False,
 ) -> WhatsAppMessage:
     """Commits internally: the SENDING claim must be durable before any network call."""
     if not confirm:
         raise ValidationError("Explicit confirmation is required to send")
+    # Take the same parent lock as draft creation before claiming a child message.
+    target = await session.get(WhatsAppMessage, message_id)
+    if target is not None and target.order_id is not None:
+        await session.execute(
+            select(DarazOrder.id).where(DarazOrder.id == target.order_id).with_for_update()
+        )
+    elif target is not None and target.sourcing_request_id is not None:
+        await get_request(session, target.sourcing_request_id, lock=True)
     msg = await _lock_message(session, message_id)
-    if msg.status not in (WhatsAppMessageStatus.DRAFT, WhatsAppMessageStatus.FAILED):
+    if msg.status not in (
+        WhatsAppMessageStatus.DRAFT,
+        WhatsAppMessageStatus.APPROVED,
+        WhatsAppMessageStatus.FAILED,
+    ):
         raise ConflictError(
             f"This message is {msg.status.value} and cannot be sent again. "
             "Create a new draft if you really need to resend."
         )
     if msg.body_hash != expected_body_hash:
         raise ConflictError("The message changed since you previewed it. Review it again.")
+    if msg.error_code == "verified_not_sent":
+        raise ConflictError("Prepare a fresh draft for a verified non-delivery.")
     await _check_still_valid(session, msg)
 
-    dry = settings.whatsapp_dry_run
+    dry = settings.whatsapp_dry_run or msg.dry_run
     msg.dry_run = dry
     msg.approved_by = actor
     msg.approved_at = datetime.now(UTC)
+    record_audit(
+        session,
+        action="whatsapp.approved",
+        entity_type="whatsapp_message",
+        entity_id=str(msg.id),
+        actor=actor,
+        after_state={"body_hash": msg.body_hash},
+    )
+    if approve_only:
+        msg.status = WhatsAppMessageStatus.APPROVED
+        await session.commit()
+        return msg
     msg.attempt_count += 1
     msg.last_attempt_at = datetime.now(UTC)
     msg.error_code = None
@@ -254,6 +312,8 @@ async def approve_and_send(
         raise ValidationError("No WhatsApp group is selected. Choose one on the WhatsApp page.")
     if client is None:
         raise ValidationError("The WhatsApp service is not configured")
+    if msg.target_group_jid != group:
+        raise ConflictError("The destination group changed. Prepare and approve a new draft.")
     msg.target_group_jid = group
 
     msg.status = WhatsAppMessageStatus.SENDING
@@ -265,6 +325,8 @@ async def approve_and_send(
 
     result = await client.send(group, msg.body, str(msg.id))
     msg = await _lock_message(session, message_id)
+    if msg.status is not WhatsAppMessageStatus.SENDING:
+        return msg
     if result.ok:
         await _mark_sent(session, msg, provider_message_id=result.provider_message_id)
     else:
@@ -316,15 +378,22 @@ async def check_delivery(
 ) -> tuple[WhatsAppMessage, str]:
     """Ask the WhatsApp service what it recorded for an uncertain send (read-only check)."""
     msg = await _lock_message(session, message_id)
-    if not _is_uncertain(msg):
-        raise ConflictError("Only an uncertain message can be checked")
+    if msg.status != WhatsAppMessageStatus.SENT and not _is_uncertain(msg):
+        raise ConflictError("Only a sent or uncertain message can be checked")
     if client is None:
         raise ValidationError("The WhatsApp service is not configured")
     info = await client.message_status(str(msg.id))
     if info is None:
         return msg, "The WhatsApp service could not be asked. Check the group in WhatsApp yourself."
-    if info["known"]:
-        await _mark_sent(session, msg, provider_message_id=info["message_id"])
+    if info["known"] and info["status"] in (
+        "submitted",
+        "server_ack",
+        "delivered",
+        "read",
+        "played",
+    ):
+        if msg.status != WhatsAppMessageStatus.SENT:
+            await _mark_sent(session, msg, provider_message_id=info["message_id"])
         msg.provider_status = info["status"]
         record_audit(
             session,
@@ -337,7 +406,7 @@ async def check_delivery(
         return msg, "The WhatsApp service confirms it sent this message."
     return (
         msg,
-        "The WhatsApp service has no record of this message (it may have restarted). "
+        "The WhatsApp service cannot confirm this message was sent. "
         "Open the group in WhatsApp and check before deciding.",
     )
 
@@ -370,7 +439,11 @@ async def resolve_uncertain(
 
 async def cancel_draft(session: AsyncSession, message_id: UUID, *, actor: str) -> WhatsAppMessage:
     msg = await _lock_message(session, message_id)
-    if msg.status not in (WhatsAppMessageStatus.DRAFT, WhatsAppMessageStatus.FAILED):
+    if msg.status not in (
+        WhatsAppMessageStatus.DRAFT,
+        WhatsAppMessageStatus.APPROVED,
+        WhatsAppMessageStatus.FAILED,
+    ):
         raise ConflictError(f"A {msg.status.value} message cannot be cancelled")
     msg.status = WhatsAppMessageStatus.CANCELLED
     record_audit(

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { ItemAllocation } from "@/components/allocation-panel";
 import { DispatchCard } from "@/components/dispatch-card";
+import { VerifyVariation } from "@/components/verify-variation";
 import { StatusBadge } from "@/components/status-badge";
 import { ErrorState, LoadingBlock, Notice, PageHeader, Pill, Table, VendorBadge } from "@/components/ui";
 import { ApiError, apiFetch, formatDateTime, formatMoney } from "@/lib/api";
@@ -58,7 +59,7 @@ export default function OrderDetailPage() {
     setError(null);
     try {
       setOrder(await apiFetch<DarazOrderDetail>(`/orders/${orderId}/reprocess`, { method: "POST" }));
-      setMessage("Order re-normalized from the stored Daraz data.");
+      setMessage("Order refreshed from the configured Daraz source.");
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : "Reprocess failed.");
     } finally {
@@ -169,6 +170,7 @@ export default function OrderDetailPage() {
                         <pre className="mt-2 overflow-x-auto rounded-lg border border-line/50 bg-panel/60 p-3 font-mono text-slate-300">{JSON.stringify(item.variation, null, 2)}</pre>
                       </details>
                     ) : null}
+                    <VerifyVariation orderId={orderId} item={item} onSaved={refreshAll} />
                     <ItemAllocation
                       item={{ id: item.id, title: item.title, color_family_raw: item.color_family_raw, qty: item.qty, allocated_qty: item.allocated_qty }}
                       onChanged={refreshAll}

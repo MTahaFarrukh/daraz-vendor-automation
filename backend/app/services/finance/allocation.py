@@ -37,6 +37,7 @@ from app.services.finance.stock import (
     load_item_with_stock,
     reserved_by_item,
 )
+from app.services.matching.candidates import has_variation_conflicts, variation_compatible
 from app.services.matching.identity import build_daraz_identity_key
 
 SYSTEM_REVERSAL_TYPES = {
@@ -117,6 +118,10 @@ def evaluate_pool(
 ) -> PoolEvaluation:
     """Single source of truth for "can this much be taken from this pool?"."""
     ev = PoolEvaluation(pool=pool)
+    if has_variation_conflicts(order_item.variation) or not variation_compatible(order_item, item):
+        ev.blockers.append(
+            "Variation attributes conflict. Verify the exact variation before allocating."
+        )
     if order_item.color_extraction_status is not ColorExtractionStatus.PRESENT or not (
         order_item.color_family_normalized
     ):
@@ -139,9 +144,8 @@ def evaluate_pool(
         if mapping.color_family_normalized != order_item.color_family_normalized:
             ev.blockers.append("The confirmed match was made for a different Color Family")
         if (
-            mapping.color_match_mode is ColorMatchMode.EXACT
-            and order_item.color_family_normalized not in (item.color_values_normalized or [])
-        ):
+            mapping.color_match_mode is ColorMatchMode.EXACT or item.color_values_normalized
+        ) and order_item.color_family_normalized not in (item.color_values_normalized or []):
             ev.blockers.append("Daraz color is not listed on this inventory row")
     if qty > remaining:
         ev.blockers.append(f"Only {remaining} unit(s) of this order item are still unallocated")
@@ -221,6 +225,14 @@ def _daraz_snapshot(order: DarazOrder, order_item: DarazOrderItem) -> dict[str, 
     }
 
 
+def product_changed(allocation: OrderItemAllocation, item: DarazOrderItem) -> bool:
+    saved = (allocation.product_snapshot or {}).get("daraz") or {}
+    return any(
+        key in saved and saved[key] != getattr(item, key)
+        for key in ("title", "variation_key", "seller_sku", "color_family_normalized")
+    )
+
+
 async def create_inventory_allocation(
     session: AsyncSession,
     *,
@@ -234,6 +246,7 @@ async def create_inventory_allocation(
 ) -> tuple[OrderItemAllocation, bool]:
     if qty <= 0:
         raise ValidationError("Quantity must be at least 1")
+    order_item = await load_order_item(session, order_item_id, lock=True)
     if idempotency_key:
         existing = await session.scalar(
             select(OrderItemAllocation).where(
@@ -241,10 +254,16 @@ async def create_inventory_allocation(
             )
         )
         if existing is not None:
+            if (
+                existing.order_item_id,
+                existing.inventory_item_id,
+                existing.vendor_id,
+                existing.qty,
+            ) != (order_item_id, inventory_item_id, vendor_id, qty):
+                raise ConflictError("This request ID belongs to a different allocation")
             return existing, False
 
     # Lock order: order item first, then inventory item (always), to avoid deadlocks.
-    order_item = await load_order_item(session, order_item_id, lock=True)
     await session.execute(
         select(InventoryItem.id).where(InventoryItem.id == inventory_item_id).with_for_update()
     )
@@ -380,6 +399,13 @@ async def create_sourced_allocation(
     vendor = await ledger.get_payable_vendor(session, vendor_id)
     order_item = await load_order_item(session, order_item_id, lock=True)
     order = await session.get(DarazOrder, order_item.order_id)
+    if (
+        order_item.color_extraction_status != ColorExtractionStatus.PRESENT
+        or has_variation_conflicts(order_item.variation)
+    ):
+        raise ValidationError(
+            "Verify the order item's variation before confirming vendor fulfilment."
+        )
     assert order is not None
     remaining = order_item.qty - await allocated_qty(session, order_item.id)
     if qty > remaining:
@@ -547,6 +573,16 @@ async def build_options(session: AsyncSession, order_item_id: UUID) -> dict[str,
                     "shortage": max(want - pool.available_qty, 0),
                     "columns": pool.columns,
                     "eligible": ev.eligible,
+                    "can_allocate_partial": remaining > 0
+                    and pool.available_qty > 0
+                    and evaluate_pool(
+                        order_item=order_item,
+                        item=item,
+                        pool=pool,
+                        mapping=mapping,
+                        qty=1,
+                        remaining=remaining,
+                    ).eligible,
                     "blockers": ev.blockers,
                     "will_create_payable": ev.will_create_payable,
                     "unit_vendor_price": ev.unit_vendor_price,

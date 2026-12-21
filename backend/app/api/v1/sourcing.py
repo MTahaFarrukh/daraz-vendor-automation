@@ -379,6 +379,23 @@ async def send_message(
     return message_out(msg)
 
 
+@router.post("/whatsapp/messages/{message_id}/approve")
+async def approve_message(
+    message_id: UUID, body: SendApproval, session: Session, admin: Admin, settings: Config
+) -> dict[str, Any]:
+    msg = await wa.approve_and_send(
+        session,
+        message_id,
+        actor=admin.username,
+        expected_body_hash=body.expected_body_hash,
+        confirm=body.confirm,
+        settings=settings,
+        client=None,
+        approve_only=True,
+    )
+    return message_out(msg)
+
+
 @router.post("/whatsapp/messages/{message_id}/resolve")
 async def resolve_message(
     message_id: UUID, body: ResolveMessage, session: Session, admin: Admin

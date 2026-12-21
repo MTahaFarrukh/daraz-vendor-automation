@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { DarazSyncControls } from "@/components/daraz-sync-controls";
 import { EmptyState, ErrorState, LoadingBlock, PageHeader, Pagination, Pill, Table, VendorBadge } from "@/components/ui";
@@ -41,6 +41,7 @@ export default function OrdersPage() {
   const [colorFilter, setColorFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const activeRequest = useRef<AbortController | null>(null);
 
   // Dashboard cards link here with ?fulfilment=...
   useEffect(() => {
@@ -49,6 +50,9 @@ export default function OrdersPage() {
   }, []);
 
   const load = useCallback(async () => {
+    activeRequest.current?.abort();
+    const request = new AbortController();
+    activeRequest.current = request;
     setLoading(true);
     setError(null);
     const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset) });
@@ -59,23 +63,27 @@ export default function OrdersPage() {
     if (colorFilter.trim()) params.set("color", colorFilter.trim());
     try {
       const [result, c] = await Promise.all([
-        apiFetch<DarazOrderList>(`/orders?${params.toString()}`),
-        apiFetch<{ counts: Record<string, number> }>("/orders/fulfilment-counts"),
+        apiFetch<DarazOrderList>(`/orders?${params.toString()}`, { signal: request.signal }),
+        apiFetch<{ counts: Record<string, number> }>("/orders/fulfilment-counts", { signal: request.signal }),
       ]);
+      if (request.signal.aborted) return;
       setOrders(result.items);
       setTotal(result.total);
       setCounts(c.counts);
     } catch (caught) {
-      setError(caught instanceof ApiError ? caught.message : "Orders could not be loaded.");
+      if (!request.signal.aborted) setError(caught instanceof ApiError ? caught.message : "Orders could not be loaded.");
     } finally {
-      setLoading(false);
+      if (!request.signal.aborted) setLoading(false);
     }
   }, [colorFilter, colorStatusFilter, offset, search, stage, statusFilter]);
 
   useEffect(() => setOffset(0), [colorFilter, colorStatusFilter, search, stage, statusFilter]);
   useEffect(() => {
     const timer = setTimeout(() => void load(), 250);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      activeRequest.current?.abort();
+    };
   }, [load]);
 
   const allCount = counts ? Object.values(counts).reduce((a, b) => a + b, 0) : null;

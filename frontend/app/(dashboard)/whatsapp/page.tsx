@@ -230,7 +230,10 @@ export default function WhatsAppPage() {
                   </td>
                   <td className="table-cell max-w-sm whitespace-pre-line text-xs text-slate-400">{m.body}</td>
                   <td className="table-cell">
-                    {uncertain ? (
+                      {m.status === "sent" && (
+                        <button type="button" className="button-ghost button-sm" disabled={busy !== null} onClick={() => void messageAction("check", `/whatsapp/messages/${m.id}/check-delivery`)}>Refresh receipt</button>
+                      )}
+                      {uncertain ? (
                       <div className="flex flex-col gap-1.5">
                         <button type="button" className="button-ghost button-sm" disabled={busy !== null} onClick={() => void messageAction("check", `/whatsapp/messages/${m.id}/check-delivery`)}>Check delivery</button>
                         <button type="button" className="button-ghost button-sm" disabled={busy !== null} onClick={() => void messageAction("seen", `/whatsapp/messages/${m.id}/resolve`, { outcome: "sent" })}>I saw it</button>

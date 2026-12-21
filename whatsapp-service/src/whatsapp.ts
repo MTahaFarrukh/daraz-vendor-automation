@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import makeWASocket, {
@@ -33,7 +33,6 @@ export interface GroupInfo {
 
 const MIN_SEND_INTERVAL_MS = 5000;
 const MAX_RECONNECT_ATTEMPTS = 8;
-const SENT_LOG_LIMIT = 500;
 const STATUS_NAMES: Record<number, string> = { 2: "server_ack", 3: "delivered", 4: "read", 5: "played" };
 
 /**
@@ -54,6 +53,7 @@ export class WhatsAppManager {
   private lastDisconnectCode: number | null = null;
   private groups = new Map<string, GroupInfo>();
   private readonly sent = new Map<string, SentRecord>();
+  private readonly inFlight = new Map<string, Promise<SendOutcome>>();
   private readonly logger = pino({ level: "silent" });
 
   constructor(
@@ -111,7 +111,9 @@ export class WhatsAppManager {
       });
       this.socket = socket;
       socket.ev.on("creds.update", () => void saveCreds());
-      socket.ev.on("connection.update", (update) => this.onConnectionUpdate(update));
+      socket.ev.on("connection.update", (update) => {
+        if (this.socket === socket) this.onConnectionUpdate(update);
+      });
       socket.ev.on("messages.update", (updates) => {
         for (const u of updates) this.onMessageUpdate(u.key?.id ?? undefined, u.update?.status ?? undefined);
       });
@@ -128,7 +130,10 @@ export class WhatsAppManager {
   }): void {
     if (update.qr) {
       this.state = "pairing";
-      void QRCode.toDataURL(update.qr).then((url) => (this.qrDataUrl = url));
+      const pairingSocket = this.socket;
+      void QRCode.toDataURL(update.qr).then((url) => {
+        if (this.socket === pairingSocket && this.state === "pairing") this.qrDataUrl = url;
+      }).catch(() => { /* a subsequent QR update may succeed */ });
     }
     if (update.connection === "open") {
       this.state = "open";
@@ -142,6 +147,7 @@ export class WhatsAppManager {
         ?.statusCode;
       this.lastDisconnectCode = code ?? null;
       this.socket = null;
+      this.groups.clear();
       this.qrDataUrl = null;
       if (code === DisconnectReason.loggedOut) {
         this.state = "closed"; // phone unlinked us: needs a new QR, never auto-retried
@@ -181,8 +187,10 @@ export class WhatsAppManager {
 
   async disconnect(): Promise<void> {
     this.clearReconnectTimer();
-    this.socket?.end(undefined);
+    const socket = this.socket;
     this.socket = null;
+    socket?.end(undefined);
+    this.groups.clear();
     this.state = "idle";
     this.qrDataUrl = null;
   }
@@ -224,36 +232,55 @@ export class WhatsAppManager {
   }
 
   private loadSentLog(): void {
-    try {
-      const raw = JSON.parse(readFileSync(join(this.sessionDir, "sent-log.json"), "utf8")) as Record<string, SentRecord>;
-      for (const [key, value] of Object.entries(raw)) this.sent.set(key, value);
-    } catch {
-      /* no log yet */
+    const path = join(this.sessionDir, "sent-log.json");
+    if (!existsSync(path)) return;
+    const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, SentRecord>;
+    for (const [key, record] of Object.entries(raw)) {
+      this.sent.set(key, record);
+      this.lastSendAt = Math.max(this.lastSendAt, record.at);
+      if (Date.now() - record.at < 3_600_000) this.sendTimes.push(record.at);
     }
   }
 
-  private saveSentLog(): void {
+  private saveSentLog(): boolean {
     try {
       mkdirSync(this.sessionDir, { recursive: true, mode: 0o700 });
-      const entries = [...this.sent.entries()].slice(-SENT_LOG_LIMIT);
-      writeFileSync(join(this.sessionDir, "sent-log.json"), JSON.stringify(Object.fromEntries(entries)), {
-        mode: 0o600,
+      const path = join(this.sessionDir, "sent-log.json");
+      writeFileSync(path + ".tmp", JSON.stringify(Object.fromEntries(this.sent)), {
+        mode: 0o600, flush: true,
       });
+      renameSync(path + ".tmp", path);
+      return true;
     } catch {
-      /* the log is best-effort */
+      return false;
     }
   }
 
   private async groupAllowed(jid: string): Promise<boolean> {
-    if (!jid.endsWith("@g.us")) return false; // structural guard: never an individual chat
+    if (!/^\d{5,}(?:-\d+)?@g\.us$/.test(jid)) return false;
     if (this.defaultGroupJid && jid === this.defaultGroupJid) return true;
     if (!this.groups.has(jid)) await this.refreshGroups();
     return this.groups.has(jid);
   }
 
   async send(jid: string, text: string, clientMessageId: string): Promise<SendOutcome> {
+    const inFlight = this.inFlight.get(clientMessageId);
+    if (inFlight) return inFlight; // concurrent call: reuse the one send already underway
     const known = this.sent.get(clientMessageId);
-    if (known) return { ok: true, messageId: known.messageId }; // same id => same result, never a second send
+    if (known) return known.status === "uncertain"
+      ? { ok: false, code: "rejected", definitive: false }
+      : { ok: true, messageId: known.messageId };
+
+    const attempt = this.sendOnce(jid, text, clientMessageId);
+    this.inFlight.set(clientMessageId, attempt);
+    try {
+      return await attempt;
+    } finally {
+      if (this.inFlight.get(clientMessageId) === attempt) this.inFlight.delete(clientMessageId);
+    }
+  }
+
+  private async sendOnce(jid: string, text: string, clientMessageId: string): Promise<SendOutcome> {
     if (!this.sendAllowed) return { ok: false, code: "send_disabled", definitive: true };
     if (this.state !== "open" || !this.socket) return { ok: false, code: "not_connected", definitive: true };
     if (!(await this.groupAllowed(jid))) return { ok: false, code: "group_not_found", definitive: true };
@@ -262,12 +289,18 @@ export class WhatsAppManager {
     this.sendTimes = this.sendTimes.filter((t) => now - t < 3_600_000);
     if (this.sendTimes.length >= this.maxPerHour) return { ok: false, code: "rate_limited", definitive: true };
     const wait = this.lastSendAt + this.minIntervalMs - now;
-    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    if (wait > 0) return { ok: false, code: "rate_limited", definitive: true };
+    this.sent.set(clientMessageId, { status: "uncertain", at: now });
+    if (!this.saveSentLog()) {
+      this.sent.delete(clientMessageId);
+      return { ok: false, code: "rejected", definitive: true };
+    }
     this.lastSendAt = Date.now();
     this.sendTimes.push(this.lastSendAt);
     try {
       const result = await this.socket.sendMessage(jid, { text });
-      const record: SentRecord = { messageId: result?.key?.id ?? undefined, status: "server_ack", at: Date.now() };
+      if (!result?.key?.id) return { ok: false, code: "rejected", definitive: false };
+      const record: SentRecord = { messageId: result.key.id, status: "submitted", at: now };
       this.sent.set(clientMessageId, record);
       this.saveSentLog();
       return { ok: true, messageId: record.messageId };

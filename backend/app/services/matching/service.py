@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.errors import ConflictError, NotFoundError, ValidationError
-from app.db.locks import advisory_lock
+from app.db.locks import transaction_lock
 from app.models.daraz import DarazOrderItem
 from app.models.enums import (
     ColorExtractionStatus,
@@ -136,9 +136,12 @@ def _validate_inventory_target(
             raise ValidationError(
                 "A non-empty reason is required when using manual_override color matching."
             )
-        matched_raw = inv_colors_raw[0] if inv_colors_raw else None
-        matched_norm = inv_colors_norm[0] if inv_colors_norm else None
-        return matched_raw, matched_norm
+        if inv_colors_norm:
+            if order_color_norm not in inv_colors_norm:
+                raise ValidationError("The inventory row lists a different Color Family")
+            index = inv_colors_norm.index(order_color_norm)
+            return inv_colors_raw[index], order_color_norm
+        return None, None
 
     raise ValidationError(f"Unsupported color_match_mode: {color_match_mode}")
 
@@ -597,7 +600,7 @@ async def evaluate_unmatched_items(
     inventory_source_id: uuid.UUID | None = None,
     limit: int = 200,
 ) -> dict[str, int]:
-    async with advisory_lock(session, "matching:evaluate"):
+    async with transaction_lock(session, "matching:write"):
         if inventory_source_id is not None:
             source_exists = await session.scalar(
                 select(InventorySource.id).where(InventorySource.id == inventory_source_id)
@@ -655,7 +658,7 @@ async def confirm_review(
     aliases: list[str] | None = None,
     save_inventory_alias: bool = False,
 ) -> tuple[MatchingReview, ProductMapping | None]:
-    async with advisory_lock(session, "matching:write"):
+    async with transaction_lock(session, "matching:write"):
         review = await session.scalar(
             select(MatchingReview)
             .options(selectinload(MatchingReview.order_item))
@@ -912,7 +915,7 @@ async def dismiss_review(
     actor_id: str,
     notes: str | None = None,
 ) -> MatchingReview:
-    async with advisory_lock(session, "matching:write"):
+    async with transaction_lock(session, "matching:write"):
         review = await session.scalar(
             select(MatchingReview)
             .options(selectinload(MatchingReview.order_item))
@@ -957,7 +960,7 @@ async def correct_mapping(
     if not reason or not reason.strip():
         raise ValidationError("A non-empty reason is required to correct a mapping")
 
-    async with advisory_lock(session, "matching:write"):
+    async with transaction_lock(session, "matching:write"):
         old_mapping = await session.scalar(
             select(ProductMapping).where(ProductMapping.id == mapping_id)
         )
@@ -1107,7 +1110,7 @@ async def deactivate_mapping(
     actor_id: str,
     reason: str | None = None,
 ) -> ProductMapping:
-    async with advisory_lock(session, "matching:write"):
+    async with transaction_lock(session, "matching:write"):
         mapping = await session.scalar(
             select(ProductMapping).where(ProductMapping.id == mapping_id)
         )
@@ -1143,7 +1146,7 @@ async def update_mapping_keywords_aliases(
     aliases: list[str] | None = None,
     reason: str | None = None,
 ) -> ProductMapping:
-    async with advisory_lock(session, "matching:write"):
+    async with transaction_lock(session, "matching:write"):
         mapping = await session.scalar(
             select(ProductMapping).where(ProductMapping.id == mapping_id)
         )

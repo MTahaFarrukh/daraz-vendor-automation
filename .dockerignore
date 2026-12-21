@@ -1,5 +1,11 @@
 .git
 .github
+temp-merge
+temp-merge-2
+**/.env
+**/.env.*
+frontend/test-results
+frontend/playwright-report
 .env
 .env.*
 !.env.example

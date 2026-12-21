@@ -107,14 +107,19 @@ os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 FIXTURE_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "sheets"
 DARAZ_FIXTURE_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "daraz"
 
-os.environ.setdefault("APP_ENV", "test")
+os.environ["APP_ENV"] = "test"
 os.environ.setdefault("SESSION_SECRET", "test-session-secret-" + "x" * 32)
 os.environ.setdefault("TOKEN_ENCRYPTION_KEY", "test-token-encryption-key-" + "y" * 32)
 os.environ.setdefault("API_INTERNAL_TOKEN", "test-internal-token")
-os.environ.setdefault("SHEETS_DATA_MODE", "fixtures")
-os.environ.setdefault("SHEETS_FIXTURE_DIR", str(FIXTURE_DIR))
-os.environ.setdefault("DARAZ_DATA_MODE", "fixtures")
-os.environ.setdefault("DARAZ_FIXTURE_DIR", str(DARAZ_FIXTURE_DIR))
+os.environ.update(
+    SHEETS_DATA_MODE="fixtures",
+    SHEETS_FIXTURE_DIR=str(FIXTURE_DIR),
+    DARAZ_DATA_MODE="fixtures",
+    DARAZ_FIXTURE_DIR=str(DARAZ_FIXTURE_DIR),
+    WHATSAPP_SERVICE_URL="",
+    WHATSAPP_INTERNAL_TOKEN="",
+    WHATSAPP_DRY_RUN="true",
+)
 os.environ.setdefault("CORS_ORIGINS", "http://localhost:3000")
 os.environ.setdefault("COOKIE_SECURE", "false")
 

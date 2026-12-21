@@ -47,7 +47,7 @@ services:
         - CMD
         - python
         - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"
       interval: 10s
       timeout: 5s
       retries: 10
@@ -86,6 +86,7 @@ services:
         API_PROXY_TARGET: http://api:8000
     environment:
       API_PROXY_TARGET: http://api:8000
+      HOSTNAME: 0.0.0.0
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:

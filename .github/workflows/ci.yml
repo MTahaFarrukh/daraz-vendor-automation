@@ -61,6 +61,20 @@ jobs:
       - name: Pytest
         run: python -m pytest -q
 
+      - name: Round-trip migrations in a new CI database
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg
+          url = os.environ["TEST_DATABASE_URL"].replace("postgresql+asyncpg:", "postgresql:")
+          with psycopg.connect(url, autocommit=True) as conn:
+              conn.execute("CREATE DATABASE daraz_vendor_test_migrations")
+          PY
+          export DATABASE_URL="${TEST_DATABASE_URL%/*}/daraz_vendor_test_migrations"
+          alembic upgrade head
+          alembic downgrade base
+          alembic upgrade head
+
   frontend:
     name: Frontend lint, types, build
     runs-on: ubuntu-latest
@@ -84,6 +98,10 @@ jobs:
         run: npm test
       - name: Build
         run: npm run build
+      - name: Browser workflows
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:browser
 
   whatsapp:
     name: WhatsApp service typecheck, tests, build

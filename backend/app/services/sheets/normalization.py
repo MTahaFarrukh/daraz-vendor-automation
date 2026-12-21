@@ -43,7 +43,7 @@ def normalize_text(value: Any) -> str:
 
 def normalize_color(value: Any) -> str:
     text = "" if value is None else str(value)
-    text = unicodedata.normalize("NFKC", text).translate(PUNCTUATION_REPLACEMENTS)
+    text = unicodedata.normalize("NFKC", text)
     return WHITESPACE_PATTERN.sub(" ", text).strip().casefold()
 
 

@@ -19,6 +19,7 @@ from app.models.finance import OrderItemAllocation
 from app.models.sourcing import WhatsAppMessage
 from app.models.vendor import Vendor
 from app.services.audit import record_audit
+from app.services.finance.allocation import product_changed
 from app.services.whatsapp.service import body_hash, get_group
 
 # Statuses that mean "this allocation was (or may have been) delivered": never draft it again.
@@ -56,7 +57,11 @@ def render_dispatch_message(
     vendor: Vendor,
     rows: list[tuple[DarazOrderItem, int]],
 ) -> str:
-    lines = [f"*Order for {vendor.name}*", f"Order: {order.platform_order_id}", ""]
+    lines = [
+        f"*Order for {vendor.name}*",
+        f"Order: {order.order_number or order.platform_order_id}",
+        "",
+    ]
     for index, (item, qty) in enumerate(rows, start=1):
         lines.append(f"{index}) {item.title}")
         lines.extend(f"   {line}" for line in _variation_lines(item))
@@ -97,7 +102,7 @@ def _allocation_state(
     latest = mine[-1] if mine else None
     if latest and latest.status is WhatsAppMessageStatus.FAILED:
         return "failed", latest
-    if latest and latest.status is WhatsAppMessageStatus.DRAFT:
+    if latest and latest.status in (WhatsAppMessageStatus.DRAFT, WhatsAppMessageStatus.APPROVED):
         return "drafted", latest
     return "to_send", latest
 
@@ -144,16 +149,19 @@ async def overview(session: AsyncSession, order_id: UUID) -> dict[str, Any]:
             {
                 "vendor": {"id": vendor.id, "code": vendor.code, "name": vendor.name},
                 "allocations": [],
+                "product_changed": False,
             },
         )
         group["allocations"].append({**row, "state": state, "message_id": msg.id if msg else None})
+        if state != "sent" and product_changed(a, item):
+            group["product_changed"] = True
 
     for vendor_id, group in groups.items():
         unsent = [x for x in group["allocations"] if x["state"] in ("to_send", "drafted", "failed")]
         uncertain = any(x["state"] == "uncertain" for x in group["allocations"])
         group["blocked_by_uncertain"] = uncertain
         group["preview"] = None
-        if unsent and not uncertain:
+        if unsent and not uncertain and not group["product_changed"]:
             built = _build(
                 order, vendors[vendor_id], allocations, items, {x["allocation_id"] for x in unsent}
             )
@@ -194,17 +202,21 @@ async def create_dispatch_draft(
     expected_body_hash: str | None,
     idempotency_key: str | None,
 ) -> tuple[WhatsAppMessage, bool]:
+    order = await _load_order(session, order_id, lock=True)
     if idempotency_key:
         existing = await session.scalar(
             select(WhatsAppMessage).where(WhatsAppMessage.idempotency_key == idempotency_key)
         )
         if existing is not None:
+            if existing.order_id != order_id or existing.vendor_id != vendor_id:
+                raise ConflictError("This request ID belongs to another dispatch")
             return existing, False
-    order = await _load_order(session, order_id, lock=True)
     ov = await overview(session, order.id)
     group = next((g for g in ov["vendors"] if g["vendor"]["id"] == vendor_id), None)
     if group is None:
         raise NotFoundError("This order has no allocation to that vendor")
+    if group["product_changed"]:
+        raise ConflictError("Daraz product details changed. Review the allocation before dispatch.")
     if group["blocked_by_uncertain"]:
         raise ConflictError(
             "A previous message to this vendor has an uncertain result. "
@@ -244,7 +256,13 @@ async def create_dispatch_draft(
             WhatsAppMessage.order_id == order.id,
             WhatsAppMessage.vendor_id == vendor_id,
             WhatsAppMessage.kind == WhatsAppMessageKind.ORDER_DISPATCH,
-            WhatsAppMessage.status == WhatsAppMessageStatus.DRAFT,
+            WhatsAppMessage.status.in_(
+                (
+                    WhatsAppMessageStatus.DRAFT,
+                    WhatsAppMessageStatus.APPROVED,
+                    WhatsAppMessageStatus.FAILED,
+                )
+            ),
         )
         .values(status=WhatsAppMessageStatus.CANCELLED)
     )

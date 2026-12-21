@@ -54,11 +54,11 @@ def to_money(value: Any) -> Decimal:
         raise ValidationError("Amount is not a valid number") from exc
     if not amount.is_finite():
         raise ValidationError("Amount must be a finite number")
+    if abs(amount) >= Decimal("1000000000000"):
+        raise ValidationError("Amount is too large")
     quantized = amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     if quantized != amount:
         raise ValidationError("Amount can have at most two decimal places")
-    if abs(quantized) >= Decimal("1000000000000"):
-        raise ValidationError("Amount is too large")
     return quantized
 
 
@@ -109,12 +109,26 @@ async def post_entry(
     if not description:
         raise ValidationError("A description is required")
 
+    def replay(existing: LedgerEntry) -> tuple[LedgerEntry, bool]:
+        if (
+            existing.vendor_id != vendor_id
+            or existing.entry_type != entry_type
+            or existing.amount != amount
+            or existing.allocation_id != allocation_id
+            or existing.reverses_entry_id != reverses_entry_id
+            or existing.description != description[:2000]
+            or existing.reference != ((reference or "").strip()[:120] or None)
+            or (effective_date is not None and existing.effective_date != effective_date)
+        ):
+            raise ConflictError("This request ID belongs to a different ledger transaction")
+        return existing, False
+
     if idempotency_key:
         existing = await session.scalar(
             select(LedgerEntry).where(LedgerEntry.idempotency_key == idempotency_key)
         )
         if existing is not None:
-            return existing, False
+            return replay(existing)
 
     await get_payable_vendor(session, vendor_id)
     entry = LedgerEntry(
@@ -142,7 +156,7 @@ async def post_entry(
                 select(LedgerEntry).where(LedgerEntry.idempotency_key == idempotency_key)
             )
             if existing is not None:
-                return existing, False
+                return replay(existing)
         if reverses_entry_id is not None:
             raise ConflictError("This ledger entry has already been reversed") from exc
         raise ConflictError("The ledger entry could not be recorded") from exc

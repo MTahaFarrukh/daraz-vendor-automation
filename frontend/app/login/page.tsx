@@ -55,28 +55,11 @@ export default function LoginPage() {
         <div>
           <p className="eyebrow">Daraz Vendor Automation</p>
           <h1 className="mt-6 max-w-xl text-5xl font-semibold leading-[1.05] tracking-tight text-white">
-            One calm view of vendor inventory, rates, and stock ownership.
+            Orders and vendor hisaab
           </h1>
           <p className="mt-6 max-w-lg text-base leading-7 text-slate-400">
-            A read-only operational shell for SARLZ, EVO, and personal MTF
-            inventory. Google Sheets remains the source of truth.
+            Allocate Daraz orders, review vendor requests, and track what each vendor is owed.
           </p>
-        </div>
-        <div className="grid gap-3 text-sm text-slate-300">
-          {[
-            "Strict read-only Google Sheets scope",
-            "Per-owner stock columns preserved",
-            "Duplicate and quantity warnings surfaced",
-            "Fixture and production adapters kept separate",
-          ].map((item) => (
-            <div
-              key={item}
-              className="flex items-center gap-3 rounded-xl border border-line/60 bg-panel/50 px-4 py-3"
-            >
-              <span className="h-1.5 w-1.5 rounded-full bg-accent" />
-              {item}
-            </div>
-          ))}
         </div>
       </section>
 
@@ -85,7 +68,7 @@ export default function LoginPage() {
           <div className="lg:hidden">
             <p className="eyebrow">Daraz Vendor Automation</p>
             <h1 className="mt-3 text-3xl font-semibold tracking-tight text-white">
-              Inventory control room
+              Orders and vendor hisaab
             </h1>
           </div>
           <div className="card mt-8 p-7 lg:mt-0">

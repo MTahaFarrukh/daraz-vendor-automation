@@ -54,7 +54,8 @@ export function canSelectCandidate(
     review.color_extraction_status !== "present" ||
     Boolean(review.variation_key?.includes("__ambiguous__"));
   const mayOverrideColor =
-    (colorMatchMode === "manual_override" && Boolean(reason.trim())) ||
+    (colorMatchMode === "manual_override" && Boolean(reason.trim()) &&
+      candidate.color_values_normalized.length === 0) ||
     (colorMatchMode === "inventory_color_not_listed" &&
       candidate.color_values_normalized.length === 0) ||
     manualOnly;

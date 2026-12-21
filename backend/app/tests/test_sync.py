@@ -1,7 +1,12 @@
+import asyncio
+from threading import Event
+from typing import Any
+
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
+from app.core.config import Settings
 from app.models.enums import IdentityStatus, SyncRunStatus
 from app.models.inventory import (
     InventoryItem,
@@ -10,7 +15,73 @@ from app.models.inventory import (
     InventorySyncRun,
 )
 from app.models.vendor import Vendor
+from app.services.sheets.fixture import FixtureSheetsReader
+from app.services.sheets.read_only import SheetReadRequest
 from app.services.sheets.sync import InventorySyncService
+
+
+async def test_sync_uses_configured_tab_per_source(
+    fixture_reader: FixtureSheetsReader,
+    test_settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    tabs = {}
+
+    class Reader:
+        def read_values(self, request: SheetReadRequest) -> list[list[Any]]:
+            tabs[request.source_key] = request.tab_name
+            return fixture_reader.read_values(request)
+
+    settings = test_settings.model_copy(
+        update={
+            "google_sheet_sarlz_tab": "Warehouse A",
+            "google_sheet_evomtf_tab": "Vendor's stock",
+        }
+    )
+    runs = await InventorySyncService(Reader(), session_factory, settings).sync_all(
+        triggered_by="test"
+    )
+    assert all(run.status == SyncRunStatus.SUCCEEDED for run in runs)
+    assert tabs == {"sarlz": "Warehouse A", "evo_mtf": "Vendor's stock"}
+
+
+async def test_delayed_sheet_response_cannot_overwrite_a_newer_import(
+    fixture_reader: FixtureSheetsReader,
+    test_settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    started, resume = Event(), Event()
+
+    class SlowReader:
+        def read_values(self, request: SheetReadRequest) -> list[list[Any]]:
+            values = fixture_reader.read_values(request)
+            started.set()
+            if not resume.wait(20):
+                raise TimeoutError("Newer fixture import timed out")
+            return values
+
+    async with session_factory() as session:
+        source_id = (
+            await session.scalars(select(InventorySource.id).where(InventorySource.key == "sarlz"))
+        ).one()
+    slow = InventorySyncService(SlowReader(), session_factory, test_settings)
+    fast = InventorySyncService(fixture_reader, session_factory, test_settings)
+    older = asyncio.create_task(slow._sync_source(source_id, "test"))
+    try:
+        assert await asyncio.to_thread(started.wait, 10)
+        latest = await fast._sync_source(source_id, "test")
+        assert latest.status == SyncRunStatus.SUCCEEDED
+    finally:
+        resume.set()
+    rejected = await older
+    assert rejected.status == SyncRunStatus.FAILED and "newer" in (rejected.error_summary or "")
+    async with session_factory() as session:
+        assert (
+            await session.scalar(
+                select(InventorySource.last_sync_run_id).where(InventorySource.id == source_id)
+            )
+            == latest.id
+        )
 
 
 async def _counts(

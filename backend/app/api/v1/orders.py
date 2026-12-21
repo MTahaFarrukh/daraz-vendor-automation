@@ -9,7 +9,7 @@ from sqlalchemy.orm import selectinload
 
 from app.api.deps import require_admin
 from app.core.config import Settings, get_settings
-from app.core.errors import NotFoundError
+from app.core.errors import ConflictError, NotFoundError
 from app.db.session import get_session, get_session_factory
 from app.models.daraz import DarazOrder, DarazOrderItem, OrderStatusHistory
 from app.models.enums import ColorExtractionStatus, NormalizedOrderStatus
@@ -24,10 +24,13 @@ from app.schemas.daraz import (
     DarazSyncRunOut,
     OrderStatusHistoryOut,
 )
+from app.services.audit import record_audit
 from app.services.daraz.factory import build_daraz_client
-from app.services.daraz.normalize import normalize_color_family
+from app.services.daraz.normalize import normalize_color_family, verified_variation
 from app.services.daraz.sync import DarazOrderSyncService, DarazSyncRunResult
-from app.services.finance.allocation import allocation_summary_for_items
+from app.services.finance.allocation import allocated_qty, allocation_summary_for_items
+from app.services.matching.candidates import has_variation_conflicts
+from app.services.matching.service import evaluate_order_item
 from app.services.orders import fulfilment as fulfilment_service
 
 router = APIRouter(prefix="/orders", tags=["orders"])
@@ -209,7 +212,9 @@ async def list_orders(
         .where(*conditions)
         .options(selectinload(DarazOrder.channel), selectinload(DarazOrder.items))
         .order_by(
-            DarazOrder.platform_created_at.desc().nullslast(), DarazOrder.first_seen_at.desc()
+            DarazOrder.platform_created_at.desc().nullslast(),
+            DarazOrder.first_seen_at.desc(),
+            DarazOrder.id,
         )
     )
     if fulfilment is None:
@@ -217,13 +222,15 @@ async def list_orders(
         orders = list((await session.scalars(base.limit(limit).offset(offset))).all())
         states = await fulfilment_service.compute(session, orders)
     else:
-        # Fulfilment is derived from several tables, so filter in Python over a bounded set.
-        candidates = list((await session.scalars(base.limit(3000))).all())
-        all_states = await fulfilment_service.compute(session, candidates)
-        matching = [o for o in candidates if all_states[o.id]["status"] == fulfilment]
-        total = len(matching)
-        orders = matching[offset : offset + limit]
-        states = {o.id: all_states[o.id] for o in orders}
+        total = 0
+        orders = []
+        states = {}
+        async for order, state in fulfilment_service.iter_states(session, base):
+            if state["status"] == fulfilment:
+                if offset <= total < offset + limit:
+                    orders.append(order)
+                    states[order.id] = state
+                total += 1
 
     allocated = await allocation_summary_for_items(
         session, [item.id for order in orders for item in order.items]
@@ -241,8 +248,9 @@ async def fulfilment_counts(
     session: Annotated[AsyncSession, Depends(get_session)],
     _user: Annotated[AppUser, Depends(require_admin)],
 ) -> dict[str, Any]:
+    counts, _ = await fulfilment_service.summary(session)
     return {
-        "counts": await fulfilment_service.counts(session),
+        "counts": counts,
         "labels": fulfilment_service.LABELS,
     }
 
@@ -267,6 +275,49 @@ async def get_order_detail(
     allocated = await allocation_summary_for_items(session, [item.id for item in order.items])
     states = await fulfilment_service.compute(session, [order])
     return _order_detail(order, allocated, states.get(order.id))
+
+
+@router.post("/{order_id}/items/{item_id}/verify-variation")
+async def verify_item_variation(
+    order_id: UUID,
+    item_id: UUID,
+    values: Annotated[dict[str, str], Body(max_length=50)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    user: Annotated[AppUser, Depends(require_admin)],
+) -> dict[str, bool]:
+    await session.execute(select(DarazOrder.id).where(DarazOrder.id == order_id).with_for_update())
+    item = await session.scalar(
+        select(DarazOrderItem)
+        .where(DarazOrderItem.id == item_id, DarazOrderItem.order_id == order_id)
+        .with_for_update()
+    )
+    if item is None:
+        raise NotFoundError("Order item not found")
+    if (
+        item.color_extraction_status == ColorExtractionStatus.PRESENT
+        and not has_variation_conflicts(item.variation)
+    ) or await allocated_qty(session, item.id):
+        raise ConflictError(
+            "Only an unallocated item with an unresolved variation can be corrected."
+        )
+    corrected = verified_variation(item.variation, values)
+    record_audit(
+        session,
+        actor=user.username,
+        action="order_item.variation_verified",
+        entity_type="daraz_order_item",
+        entity_id=str(item.id),
+        before_state={"variation_key": item.variation_key},
+        after_state={"variation_key": corrected.variation_key},
+    )
+    item.variation = corrected.variation_payload
+    item.variation_key = corrected.variation_key
+    item.color_family_raw = corrected.color_family_raw
+    item.color_family_normalized = corrected.color_family_normalized
+    item.color_extraction_status = corrected.color_extraction_status
+    await evaluate_order_item(session, item)
+    await session.commit()
+    return {"verified": True}
 
 
 @router.post("/sync", response_model=DarazSyncRunOut)
@@ -312,6 +363,7 @@ async def reconcile_orders(
 async def reprocess_order(
     order_id: UUID,
     user: Annotated[AppUser, Depends(require_admin)],
+    session: Annotated[AsyncSession, Depends(get_session)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> DarazOrderDetailOut:
     service = DarazOrderSyncService(
@@ -319,5 +371,5 @@ async def reprocess_order(
         get_session_factory(),
         settings,
     )
-    refreshed = await service.reprocess_order(order_id, actor=user.username)
-    return _order_detail(refreshed)
+    await service.reprocess_order(order_id, actor=user.username)
+    return await get_order_detail(order_id, session, user)

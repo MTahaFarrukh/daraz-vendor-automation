@@ -61,6 +61,37 @@ npm run typecheck
 **Never point `TEST_DATABASE_URL` at Supabase or your app database.** The test fixtures drop and truncate tables;
 the harness refuses any name other than `daraz_vendor_test[_suffix]`, any remote host, and any URL parameters.
 
+### Reproduce the isolated release checks
+
+From the repository root, with the backend development environment installed, run:
+
+```powershell
+Push-Location whatsapp-service
+npm.cmd ci
+npm.cmd run typecheck
+npm.cmd test
+Pop-Location
+Push-Location backend
+.\.venv\Scripts\python.exe -m ruff check .
+.\.venv\Scripts\python.exe -m ruff format --check .
+.\.venv\Scripts\python.exe -m mypy app
+Pop-Location
+.\backend\test-postgres.ps1 -PostgresBin 'C:\Program Files\PostgreSQL\16\bin'
+Push-Location frontend
+npm.cmd ci
+npm.cmd run lint
+npm.cmd run typecheck
+npm.cmd test
+npm.cmd run build
+$env:PLAYWRIGHT_CHANNEL = 'msedge'
+npm.cmd run test:browser
+Pop-Location
+```
+
+The PostgreSQL runner needs `initdb.exe` and `pg_ctl.exe` in the specified directory and `psql.exe` on PATH. It initializes a fresh cluster in the Windows temporary directory, binds it to loopback, and creates separate databases for the migration round trip and workflow tests. It stops that cluster on exit. The migration downgrade removes schema objects and their data. Use this runner for downgrade verification. A production rollback requires a tested backup and restoration procedure.
+
+Browser tests start the built frontend on port 31579 and intercept business API requests. On a machine without Edge, install Chromium with `npx playwright install chromium` and clear `PLAYWRIGHT_CHANNEL`.
+
 ## 6. Day-to-day workflow
 1. Sync Google Sheets (Integrations > Google Sheets) and Daraz orders (Orders > Sync). Sheet syncs can be run any time;
    they only refresh the imported quantity (see `docs/STOCK_RECONCILIATION.md`).

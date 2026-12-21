@@ -4,7 +4,6 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app.api.deps import require_admin
 from app.core.config import Settings, get_settings
@@ -112,30 +111,7 @@ async def dashboard_summary(session: Session, settings: Config) -> dict[str, Any
     audit = (
         await session.scalars(select(AuditLog).order_by(AuditLog.created_at.desc()).limit(8))
     ).all()
-    all_orders = list(
-        (
-            await session.scalars(
-                select(DarazOrder)
-                .options(selectinload(DarazOrder.items))
-                .order_by(DarazOrder.first_seen_at.desc())
-                .limit(3000)
-            )
-        ).all()
-    )
-    states = await fulfilment_service.compute(session, all_orders)
-    fulfilment_counts = {key: 0 for key in fulfilment_service.STATUSES}
-    attention_orders: list[dict[str, Any]] = []
-    for order in all_orders:
-        st = states[order.id]
-        fulfilment_counts[st["status"]] += 1
-        if st["status"] == "attention" and len(attention_orders) < 6:
-            attention_orders.append(
-                {
-                    "id": order.id,
-                    "platform_order_id": order.platform_order_id,
-                    "reason": st["reason"],
-                }
-            )
+    fulfilment_counts, attention_orders = await fulfilment_service.summary(session)
     failed = (
         await session.scalars(
             select(WhatsAppMessage)

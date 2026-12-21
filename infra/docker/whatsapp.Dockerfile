@@ -1,5 +1,6 @@
 FROM node:22-alpine AS deps
 WORKDIR /app
+RUN apk add --no-cache git && git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
 COPY whatsapp-service/package.json whatsapp-service/package-lock.json ./
 RUN npm ci
 

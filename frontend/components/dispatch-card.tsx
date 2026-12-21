@@ -129,6 +129,7 @@ export function DispatchCard({ orderId, version, onChanged }: { orderId: string;
                 ))}
               </ul>
 
+              {group.product_changed && <Notice tone="warning">Daraz changed the product, SKU, or variation after allocation. Review and reverse the affected allocation before allocating the updated item.</Notice>}
               {group.preview ? (
                 <div className="mt-4">
                   <p className="label">Message preview</p>

@@ -17,7 +17,8 @@ const MSG_TONE: Record<string, "good" | "warn" | "bad" | "info" | "muted"> = {
 function WhatsAppStep({ req, reload }: { req: SourcingRequest; reload: () => void }) {
   const wa = req.whatsapp!;
   const active = ["draft", "awaiting_response", "quoted"].includes(req.status);
-  const draft = req.messages.find((m) => m.status === "draft" || m.status === "failed");
+  const draft = req.messages.find((m) => m.status === "draft" || m.status === "approved" ||
+    (m.status === "failed" && m.error_code !== "verified_not_sent"));
   const [reviewed, setReviewed] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -56,7 +57,7 @@ function WhatsAppStep({ req, reload }: { req: SourcingRequest; reload: () => voi
         ) : !wa.can_send_for_real ? (
           <Notice tone="warning">Real sending is on, but the WhatsApp service or the group is not configured. <Link href="/whatsapp" className="underline">Check status</Link>.</Notice>
         ) : (
-          <Notice tone="info">Live sending is enabled. Approving will send this exact message to your configured group.</Notice>
+          <Notice tone="info">Review the draft, then send the approved message to the selected group.</Notice>
         )}
       </div>
 
@@ -76,8 +77,11 @@ function WhatsAppStep({ req, reload }: { req: SourcingRequest; reload: () => voi
                 I have read the exact message above and approve {wa.dry_run ? "logging it (dry run)" : "sending it to the WhatsApp group"}.
               </label>
               <div className="flex flex-wrap gap-2">
-                <button type="button" className="button-primary" disabled={!reviewed || busy !== null} onClick={() => call("send", `/whatsapp/messages/${draft.id}/send`, { expected_body_hash: draft.body_hash, confirm: true })}>
-                  {busy === "send" ? "Working..." : wa.dry_run ? "Approve (dry run)" : "Approve & send"}
+                <button type="button" className="button-primary" disabled={(!reviewed && draft.status !== "approved") || busy !== null} onClick={() => {
+                  const action = draft.status === "approved" ? "send" : "approve";
+                  void call(action, `/whatsapp/messages/${draft.id}/${action}`, { expected_body_hash: draft.body_hash, confirm: true });
+                }}>
+                  {busy ? "Working..." : draft.status !== "approved" ? "Approve draft" : wa.dry_run ? "Run approved preview" : "Send approved message"}
                 </button>
                 <button type="button" className="button-ghost" disabled={busy !== null} onClick={() => call("cancel", `/whatsapp/messages/${draft.id}/cancel`)}>
                   Discard draft

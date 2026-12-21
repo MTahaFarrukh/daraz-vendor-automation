@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from app.core.errors import ValidationError
 from app.core.logging import redact_value
 from app.models.enums import ColorExtractionStatus, NormalizedOrderStatus
 
@@ -259,6 +260,38 @@ class ExtractedVariation:
     color_family_raw: str | None
     color_family_normalized: str | None
     color_extraction_status: ColorExtractionStatus
+
+
+def verified_variation(source: dict[str, Any] | None, values: dict[str, str]) -> ExtractedVariation:
+    """Select one verified value for every imported attribute of this order item."""
+    options: dict[str, set[str]] = {}
+    for attr in (source or {}).get("attributes", []):
+        key = normalize_color_family(attr["name"])
+        if key == "color family":
+            continue
+        options.setdefault(key, set()).add(normalize_color_family(attr["value"]))
+    options["color family"] = {
+        normalize_color_family(v) for v in (source or {}).get("color_family_candidates", [])
+    }
+    chosen = {normalize_color_family(k): normalize_color_family(v) for k, v in values.items()}
+    if (
+        len(chosen) != len(values)
+        or chosen.keys() != options.keys()
+        or any(
+            not v or len(v) > 160 or (options[k] and v not in options[k]) for k, v in chosen.items()
+        )
+    ):
+        raise ValidationError(
+            "Select one original value for each attribute and verify the Color Family."
+        )
+    result = extract_variation_and_color({"variation": values})
+    if (
+        result.color_extraction_status != ColorExtractionStatus.PRESENT
+        or result.variation_payload is None
+    ):
+        raise ValidationError("A verified Color Family is required")
+    result.variation_payload["manual_source"] = source
+    return result
 
 
 def _append_attribute(

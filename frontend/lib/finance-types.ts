@@ -106,6 +106,7 @@ export interface StockPool {
   explanation: string[];
   columns: { column_key: string; qty: number }[];
   eligible: boolean;
+  can_allocate_partial: boolean;
   blockers: string[];
   will_create_payable: boolean;
   unit_vendor_price: string | null;
@@ -277,6 +278,7 @@ export interface DispatchOverview {
     vendor: { id: string; code: string; name: string };
     allocations: DispatchAllocation[];
     blocked_by_uncertain: boolean;
+    product_changed: boolean;
     preview: { body: string; body_hash: string } | null;
   }[];
   own_stock: { allocation_id: string; title: string; qty: number; variation: string[]; vendor_code: string }[];

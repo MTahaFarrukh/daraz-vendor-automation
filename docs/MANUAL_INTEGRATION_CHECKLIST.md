@@ -4,6 +4,8 @@ These steps need your real accounts/devices and could **not** be executed during
 Tick each one yourself. Stop and investigate if any result differs from "Expected".
 
 ## A. Google Sheets (read-only)
+
+Use disposable copies for the price and quantity change scenarios below. Set `GOOGLE_SHEET_SARLZ_SPREADSHEET_ID` and `GOOGLE_SHEET_EVOMTF_SPREADSHEET_ID` to those copies. Set `GOOGLE_SHEET_SARLZ_TAB` and `GOOGLE_SHEET_EVOMTF_TAB` to their respective tab names. In an isolated staging database, confirm the names on Inventory / Stock before importing.
 - [ ] Service account has **Viewer** access to both spreadsheets only; env IDs/tabs set.
 - [ ] `SHEETS_DATA_MODE=google`, Integrations > Google Sheets > Sync both sources.
   Expected: success, row counts plausible, nothing in the sheets changed.

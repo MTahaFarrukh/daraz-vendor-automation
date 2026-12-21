@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { EmptyState, ErrorState, Field, LoadingBlock, Modal, Notice, Pill, VendorBadge } from "@/components/ui";
 import { ApiError, apiFetch, formatDateTime } from "@/lib/api";
-import { formatPkr, newRequestId, shortageFor } from "@/lib/finance";
+import { formatPkr, newRequestId, shortageFor, toCents } from "@/lib/finance";
 import type { Allocation, AllocationCandidate, AllocationOptions, StockPool } from "@/lib/finance-types";
 import { errorMessage, useApi } from "@/lib/use-api";
 
@@ -94,7 +94,9 @@ function PoolRow({
       <p className="mt-2 text-xs text-slate-500">
         {pool.is_personal
           ? "Personal stock: no payable is created."
-          : `Creates a payable of ${formatPkr(String(Number(pool.unit_vendor_price ?? 0) * (valid ? n : remaining)))} for ${valid ? n : remaining} unit(s) at the current Vendor Price (snapshotted).`}
+          : pool.unit_vendor_price
+            ? `Payable for ${valid ? n : remaining} unit(s): ${formatPkr((toCents(pool.unit_vendor_price) * (valid ? n : remaining)) / 100)}.`
+            : "A positive Vendor Price is required."}
       </p>
 
       {pool.pending_difference !== 0 ? (
@@ -138,7 +140,7 @@ function PoolRow({
             onChange={(e) => setQty(e.target.value)}
           />
         </div>
-        <button type="button" className="button-primary" disabled={busy || !valid || !candidate.match_confirmed} onClick={allocate}>
+        <button type="button" className="button-primary" disabled={busy || !valid || !pool.can_allocate_partial} onClick={allocate}>
           {busy ? "Allocating..." : `Allocate ${valid ? n : ""} from ${pool.vendor_code}`}
         </button>
         {valid && short > 0 ? <Pill tone="bad">Short by {short}</Pill> : null}

@@ -68,7 +68,7 @@ covered by static tests, and the real WhatsApp service was tested over a non-loo
 manual path below was exercised.
 
 ```powershell
-Copy-Item .env.example .env
+if (-not (Test-Path -LiteralPath .env)) { Copy-Item .env.example .env }
 # Fill APP_ENV, APP_BASE_URL, SESSION_SECRET, TOKEN_ENCRYPTION_KEY,
 # API_INTERNAL_TOKEN, ADMIN_USERNAME, ADMIN_PASSWORD_BOOTSTRAP, and
 # SHEETS_* values. Use long random values; never commit .env.

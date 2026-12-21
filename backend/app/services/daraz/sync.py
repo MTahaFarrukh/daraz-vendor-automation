@@ -1049,6 +1049,7 @@ class DarazOrderSyncService:
                 DarazOrder.platform_order_id == platform_order_id,
             )
             .options(selectinload(DarazOrder.items))
+            .with_for_update()
         )
         if order_row is None:
             order_row = DarazOrder(
@@ -1208,15 +1209,24 @@ class DarazOrderSyncService:
                 session.add(item_row)
                 existing_items_by_id[item_id] = item_row
             else:
+                prior = item_row.variation or {}
+                keep_verified = (
+                    "manual_source" in prior
+                    and prior["manual_source"] == extracted.variation_payload
+                    and item_row.title == title
+                    and item_row.seller_sku == seller_sku
+                    and item_row.platform_sku_id == platform_sku_id
+                )
                 item_row.platform_item_id = platform_item_id
                 item_row.platform_sku_id = platform_sku_id
                 item_row.seller_sku = seller_sku
                 item_row.title = title
-                item_row.variation = extracted.variation_payload
-                item_row.variation_key = extracted.variation_key
-                item_row.color_family_raw = extracted.color_family_raw
-                item_row.color_family_normalized = extracted.color_family_normalized
-                item_row.color_extraction_status = extracted.color_extraction_status
+                if not keep_verified:
+                    item_row.variation = extracted.variation_payload
+                    item_row.variation_key = extracted.variation_key
+                    item_row.color_family_raw = extracted.color_family_raw
+                    item_row.color_family_normalized = extracted.color_family_normalized
+                    item_row.color_extraction_status = extracted.color_extraction_status
                 item_row.qty = qty
                 item_row.unit_price = unit_price
                 item_row.paid_price = paid_price

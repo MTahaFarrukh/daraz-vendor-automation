@@ -28,6 +28,7 @@ from app.schemas.inventory import (
     SyncResponse,
     SyncRunOut,
 )
+from app.services.sheets.config import configured_tab
 from app.services.sheets.factory import build_sheets_reader
 from app.services.sheets.sync import InventorySyncService, SyncRunResult
 
@@ -183,6 +184,7 @@ async def get_inventory_item(
 
 @router.get("/inventory/sources", response_model=list[InventorySourceOut])
 async def list_inventory_sources(
+    settings: Annotated[Settings, Depends(get_settings)],
     session: Annotated[AsyncSession, Depends(get_session)],
     _user: Annotated[AppUser, Depends(require_admin)],
 ) -> list[InventorySourceOut]:
@@ -196,7 +198,7 @@ async def list_inventory_sources(
                 key=source.key,
                 name=source.name,
                 spreadsheet_id_env_ref=source.spreadsheet_id_env_ref,
-                tab_name=source.tab_name,
+                tab_name=configured_tab(source, settings),
                 read_only=source.read_only,
                 active=source.active,
                 schema_signature=source.schema_signature,

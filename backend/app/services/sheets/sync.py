@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from app.core.config import Settings, SheetsDataMode
-from app.core.errors import ApplicationError, ConfigurationError
+from app.core.errors import ApplicationError, ConfigurationError, ConflictError
 from app.models.enums import SyncRunStatus
 from app.models.inventory import (
     InventoryItem,
@@ -20,7 +20,7 @@ from app.models.inventory import (
 )
 from app.models.vendor import Vendor
 from app.services.finance.stock import ensure_source_baselines
-from app.services.sheets.config import SOURCE_SPECS, source_config_from_model
+from app.services.sheets.config import SOURCE_SPECS, configured_tab, source_config_from_model
 from app.services.sheets.factory import resolve_spreadsheet_id
 from app.services.sheets.parser import ParsedWorkbook, ParseWarning, parse_workbook
 from app.services.sheets.read_only import SheetReadRequest, SheetsReadOnlyAdapter
@@ -128,7 +128,7 @@ class InventorySyncService:
                 request = SheetReadRequest(
                     source_key=config.key,
                     spreadsheet_id=spreadsheet_id,
-                    tab_name=config.tab_name,
+                    tab_name=configured_tab(source, self._settings),
                 )
             values = await asyncio.to_thread(self._reader.read_values, request)
             parsed = parse_workbook(values, config)
@@ -158,14 +158,22 @@ class InventorySyncService:
         try:
             async with self._session_factory() as session:
                 run = await session.get(InventorySyncRun, run_id)
-                source = await self._load_source(session, source_id)
+                locked_source = await session.get(InventorySource, source_id, with_for_update=True)
                 if run is None:
                     raise ConfigurationError("Inventory sync run no longer exists")
-                result = await self._persist(session, run, source, parsed)
+                if locked_source is None or not locked_source.active:
+                    raise ConfigurationError("Inventory source is no longer active")
+                if locked_source.last_sync_run_id:
+                    latest = await session.get(InventorySyncRun, locked_source.last_sync_run_id)
+                    if latest is not None and latest.started_at > run.started_at:
+                        raise ConflictError("A newer sheet import was already applied")
+                result = await self._persist(session, run, locked_source, parsed)
                 await session.commit()
         except Exception as exc:
             await self._mark_failed(run_id, exc)
-            logger.exception("Inventory sync persistence failed for source %s", source_name)
+            logger.error(
+                "Inventory sync persistence failed for %s: %s", source_name, _safe_error(exc)
+            )
             return SyncRunResult(
                 id=run_id,
                 source_key=source_key,
@@ -241,6 +249,8 @@ class InventorySyncService:
             await session.scalars(
                 select(InventoryItem)
                 .where(InventoryItem.source_id == source.id)
+                .order_by(InventoryItem.id)
+                .with_for_update()
                 .options(selectinload(InventoryItem.stock_levels))
             )
         ).all()

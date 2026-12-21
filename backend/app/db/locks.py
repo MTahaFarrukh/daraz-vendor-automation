@@ -13,6 +13,14 @@ def advisory_lock_key(name: str) -> int:
 
 
 @asynccontextmanager
+async def transaction_lock(session: AsyncSession, name: str) -> AsyncIterator[None]:
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(:key)"), {"key": advisory_lock_key(name)}
+    )
+    yield
+
+
+@asynccontextmanager
 async def advisory_lock(session: AsyncSession, name: str) -> AsyncIterator[bool]:
     key = advisory_lock_key(name)
     result = await session.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": key})
